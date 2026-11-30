@@ -243,6 +243,14 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		}
 		return d, err
 	}
+	if id.userSvc != nil && objectStore != nil {
+		id.userSvc.BindObjectStore(objectStore)
+		if serr := id.userSvc.SeedDefaultAvatars(context.Background()); serr != nil {
+			logger.Warn("写入默认头像到对象存储失败（读时将按需回填）", "err", serr)
+		} else {
+			logger.Info("默认头像已同步至对象存储", "impl", objectStoreKind, "count", identityuser.DefaultAvatarCount)
+		}
+	}
 
 	// 帖子域（map #43 / Spec 六类常见功能）。
 	//

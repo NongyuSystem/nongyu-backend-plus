@@ -13,9 +13,25 @@ import (
 )
 
 const (
+	maxNicknameLen  = 64
 	maxQQLen        = 32
 	maxAvatarURLLen = 2048
 )
+
+// ValidateNickname 校验可选的昵称指针（非 nil 时去空白不得为空且不超过 64 字符）。
+func ValidateNickname(nickname *string) error {
+	if nickname == nil {
+		return nil
+	}
+	v := strings.TrimSpace(*nickname)
+	if v == "" {
+		return fmt.Errorf("nickname 不能为空白")
+	}
+	if len(v) > maxNicknameLen {
+		return fmt.Errorf("nickname 超过 %d 字节", maxNicknameLen)
+	}
+	return nil
+}
 
 // ValidateExtras 校验 PATCH /identity/me/profile 的可写扩展字段。
 //
@@ -45,9 +61,12 @@ func ValidateExtras(qq, avatarURL *string) error {
 		if len(v) > maxAvatarURLLen {
 			return fmt.Errorf("avatarUrl 超过 %d 字符", maxAvatarURLLen)
 		}
+		if strings.HasPrefix(v, DefaultAvatarPathPrefix) {
+			return nil
+		}
 		u, err := url.Parse(v)
 		if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
-			return fmt.Errorf("avatarUrl 必须是绝对 http/https URL")
+			return fmt.Errorf("avatarUrl 必须是绝对 http/https URL 或内置默认头像路径")
 		}
 	}
 	return nil

@@ -460,6 +460,73 @@ func TestProfileExtrasPreservedAcrossSchoolSync(t *testing.T) {
 	}
 }
 
+func TestProfile_DefaultNicknameAndCustomNicknamePreserved(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	res, err := f.loginSvc.LoginBySchool(ctx, login.SchoolCredential{
+		Method: "password", StudentNo: f.studentNo, Password: "school-pw",
+	})
+	if err != nil {
+		t.Fatalf("LoginBySchool: %v", err)
+	}
+	wantDefault := fmt.Sprintf("用户%d", res.User.ID)
+	if res.Profile.Nickname != wantDefault {
+		t.Fatalf("首次同步应生成默认昵称 %q，实际 %q", wantDefault, res.Profile.Nickname)
+	}
+	wantDefaultAvatar := identityuser.DefaultAvatarURL(res.User.ID)
+	if res.Profile.AvatarURL != wantDefaultAvatar {
+		t.Fatalf("首次同步应生成默认头像地址 %q，实际 %q", wantDefaultAvatar, res.Profile.AvatarURL)
+	}
+	p, err := f.userSvc.Profile(ctx, res.User.ID)
+	if err != nil {
+		t.Fatalf("Profile: %v", err)
+	}
+	if p.Nickname != wantDefault {
+		t.Fatalf("读取画像应返回默认昵称 %q，实际 %q", wantDefault, p.Nickname)
+	}
+	if p.AvatarURL != wantDefaultAvatar {
+		t.Fatalf("读取画像应返回默认头像地址 %q，实际 %q", wantDefaultAvatar, p.AvatarURL)
+	}
+
+	// 验证内置 4 张默认头像都能写入并从对象存储读取出合法 PNG
+	memStore := platform.NewMemoryObjectStore()
+	f.userSvc.BindObjectStore(memStore)
+	if err := f.userSvc.SeedDefaultAvatars(ctx); err != nil {
+		t.Fatalf("SeedDefaultAvatars: %v", err)
+	}
+	for idx := 1; idx <= identityuser.DefaultAvatarCount; idx++ {
+		pngBytes, err := f.userSvc.GetDefaultAvatar(ctx, idx)
+		if err != nil {
+			t.Fatalf("GetDefaultAvatar(%d): %v", idx, err)
+		}
+		if len(pngBytes) < 8 || string(pngBytes[1:4]) != "PNG" {
+			t.Fatalf("默认头像 %d 应为有效 PNG 字节流，len=%d", idx, len(pngBytes))
+		}
+	}
+
+	// 本人修改自定义昵称后，再次同步学校档案必须保留自定义昵称
+	updated, err := f.userSvc.UpdateExtras(ctx, res.User.ID, identityuser.Extras{
+		Nickname:  "农屿小土豆",
+		QQ:        p.QQ,
+		AvatarURL: p.AvatarURL,
+	})
+	if err != nil {
+		t.Fatalf("UpdateExtras: %v", err)
+	}
+	if updated.Nickname != "农屿小土豆" {
+		t.Fatalf("自定义昵称未更新：%+v", updated)
+	}
+	if _, err := f.loginSvc.LoginBySchool(ctx, login.SchoolCredential{
+		Method: "password", StudentNo: f.studentNo, Password: "school-pw",
+	}); err != nil {
+		t.Fatalf("LoginBySchool #2: %v", err)
+	}
+	p2, _ := f.userSvc.Profile(ctx, res.User.ID)
+	if p2.Nickname != "农屿小土豆" {
+		t.Fatalf("同步学校档案不得覆盖自定义昵称，实际 %q", p2.Nickname)
+	}
+}
+
 // 窄接口只暴露最小字段集。
 func TestStudentBriefReader_MinimalFields(t *testing.T) {
 	f := setup(t)

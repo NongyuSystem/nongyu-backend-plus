@@ -19,6 +19,7 @@ import (
 
 	"nongyu-backend-plus/internal/identity"
 	"nongyu-backend-plus/internal/identity/login"
+	"nongyu-backend-plus/internal/identity/user"
 	"nongyu-backend-plus/internal/platform"
 	"nongyu-backend-plus/internal/server"
 )
@@ -77,10 +78,12 @@ type loginResp struct {
 		ID        int64  `json:"id"`
 		StudentNo string `json:"studentNo"`
 		Name      string `json:"name"`
+		Nickname  string `json:"nickname"`
 		College   string `json:"college"`
 		Major     string `json:"major"`
 		ClassName string `json:"className"`
 		Grade     string `json:"grade"`
+		AvatarURL string `json:"avatarUrl"`
 	} `json:"user"`
 }
 
@@ -214,10 +217,12 @@ func writeSignedIn(c *gin.Context, issuer TokenIssuer, s SignedIn) {
 	resp.User.ID = s.User.ID
 	resp.User.StudentNo = s.User.StudentNo
 	resp.User.Name = s.Profile.Name
+	resp.User.Nickname = user.ResolveNickname(s.User.ID, s.Profile.Nickname)
 	resp.User.College = s.Profile.College
 	resp.User.Major = s.Profile.Major
 	resp.User.ClassName = s.Profile.ClassName
 	resp.User.Grade = s.Profile.Grade
+	resp.User.AvatarURL = user.ResolveAvatarURL(s.User.ID, s.Profile.AvatarURL)
 	c.JSON(http.StatusOK, resp)
 }
 

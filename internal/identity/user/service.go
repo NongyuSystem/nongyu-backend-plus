@@ -10,10 +10,25 @@ package user
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"nongyu-backend-plus/internal/identity"
 	"nongyu-backend-plus/internal/platform"
 )
+
+// DefaultNickname 生成对外展示的默认昵称（「用户」+ userID），绝不含姓名/学号等真实个人信息。
+func DefaultNickname(userID int64) string {
+	return fmt.Sprintf("用户%d", userID)
+}
+
+// ResolveNickname 返回非空昵称；若 candidate 为空白串则兜底为 DefaultNickname(userID)。
+func ResolveNickname(userID int64, candidate string) string {
+	if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+		return trimmed
+	}
+	return DefaultNickname(userID)
+}
 
 // Service 编排用户与画像的读写。
 //
@@ -22,13 +37,20 @@ import (
 //   - UpdateExtras 是**唯一**能写农屿扩展字段的入口，只允许本人调用；
 //   - 客户端提交的画像字段永远不能走 SyncSchoolProfile。
 type Service struct {
-	users    platform.UserRepo
-	profiles platform.ProfileRepo
+	users       platform.UserRepo
+	profiles    platform.ProfileRepo
+	objectStore platform.ObjectStore
 }
 
 // New 构造用户子域服务。
 func New(users platform.UserRepo, profiles platform.ProfileRepo) *Service {
 	return &Service{users: users, profiles: profiles}
+}
+
+// BindObjectStore 注入对象存储（MinIO），用于存/读默认头像图片。
+func (s *Service) BindObjectStore(store platform.ObjectStore) *Service {
+	s.objectStore = store
+	return s
 }
 
 // SchoolProfile 是「学校认证后要同步下来的档案」。
@@ -69,6 +91,7 @@ type SchoolProfile struct {
 
 // Extras 是农屿自建、只允许本人修改的扩展字段。
 type Extras struct {
+	Nickname  string
 	QQ        string
 	AvatarURL string
 }
@@ -108,7 +131,7 @@ func (s *Service) ByStudentNo(ctx context.Context, studentNo string) (platform.U
 	return u, nil
 }
 
-// Profile 读画像。
+// Profile 读画像。若库中历史记录的 Nickname 为空，自动兜底为「用户 + userID」。
 func (s *Service) Profile(ctx context.Context, userID int64) (platform.Profile, error) {
 	p, err := s.profiles.ByUserID(ctx, userID)
 	if platform.IsNotFound(err) {
@@ -117,23 +140,28 @@ func (s *Service) Profile(ctx context.Context, userID int64) (platform.Profile, 
 	if err != nil {
 		return platform.Profile{}, identity.WrapError(identity.CodeInternal, "读取画像失败", err)
 	}
+	p.Nickname = ResolveNickname(userID, p.Nickname)
+	p.AvatarURL = ResolveAvatarURL(userID, p.AvatarURL)
 	return p, nil
 }
 
 // SyncSchoolProfile 写入学校档案字段。
 //
-// **只允许登录子域在学校认证成功后调用**；它保留既有的扩展字段（QQ、头像），
-// 绝不因为同步学校数据而清空用户自己填的内容。
+// **只允许登录子域在学校认证成功后调用**；它保留既有的扩展字段（昵称、QQ、头像），
+// 绝不因为同步学校数据而清空用户自己填的内容；首次入库未填昵称时默认写「用户 + userID」，
+// 未填头像时默认写 MinIO 默认头像路径。
 func (s *Service) SyncSchoolProfile(ctx context.Context, userID int64, sp SchoolProfile) (platform.Profile, error) {
 	existing, err := s.profiles.ByUserID(ctx, userID)
 	if err != nil && !platform.IsNotFound(err) {
 		return platform.Profile{}, identity.WrapError(identity.CodeInternal, "读取画像失败", err)
 	}
+	nick := ResolveNickname(userID, existing.Nickname)
+	avatarURL := ResolveAvatarURL(userID, existing.AvatarURL)
 	// 保留扩展字段：这是「按字段分权」的落点。
 	p := platform.Profile{
 		UserID:        userID,
 		QQ:            existing.QQ,
-		AvatarURL:     existing.AvatarURL,
+		AvatarURL:     avatarURL,
 		Name:          sp.Name,
 		College:       sp.College,
 		Major:         sp.Major,
@@ -163,8 +191,8 @@ func (s *Service) SyncSchoolProfile(ctx context.Context, userID int64, sp School
 		Birthday:        sp.Birthday,
 		AvatarSourceURL: sp.AvatarSourceURL,
 
-		// 农屿扩展字段：同样保留本人已填的值，不被学校数据覆盖。
-		Nickname: existing.Nickname,
+		// 农屿扩展字段：保留本人已填的值，未填则默认「用户 + userID」，不被学校数据覆盖。
+		Nickname: nick,
 		Email:    existing.Email,
 	}
 	if err := s.profiles.Upsert(ctx, p); err != nil {
@@ -184,8 +212,17 @@ func (s *Service) UpdateExtras(ctx context.Context, userID int64, ex Extras) (pl
 	if err != nil {
 		return platform.Profile{}, identity.WrapError(identity.CodeInternal, "读取画像失败", err)
 	}
+	if strings.TrimSpace(ex.Nickname) != "" {
+		existing.Nickname = strings.TrimSpace(ex.Nickname)
+	} else {
+		existing.Nickname = ResolveNickname(userID, existing.Nickname)
+	}
 	existing.QQ = ex.QQ
-	existing.AvatarURL = ex.AvatarURL
+	if strings.TrimSpace(ex.AvatarURL) != "" {
+		existing.AvatarURL = strings.TrimSpace(ex.AvatarURL)
+	} else {
+		existing.AvatarURL = ResolveAvatarURL(userID, existing.AvatarURL)
+	}
 	if err := s.profiles.Upsert(ctx, existing); err != nil {
 		return platform.Profile{}, identity.WrapError(identity.CodeInternal, "写入画像失败", err)
 	}

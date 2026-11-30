@@ -12,6 +12,8 @@ package user
 
 import (
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
@@ -35,6 +37,29 @@ type CtxUserIDOf func(c *gin.Context) (int64, bool)
 func RegisterPublic(r gin.IRouter, svc *Service, ctxUserID CtxUserIDOf) {
 	r.GET("/identity/me", meHandler(svc, ctxUserID))
 	r.PATCH("/identity/me/profile", patchProfileHandler(svc, ctxUserID))
+	r.GET("/identity/avatars/default/:file", defaultAvatarHandler(svc))
+}
+
+func defaultAvatarHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		file := strings.TrimSpace(c.Param("file"))
+		if !strings.HasSuffix(file, ".png") {
+			c.JSON(http.StatusNotFound, gin.H{"code": "not_found"})
+			return
+		}
+		idx, err := strconv.Atoi(strings.TrimSuffix(file, ".png"))
+		if err != nil || idx < 1 || idx > DefaultAvatarCount {
+			c.JSON(http.StatusNotFound, gin.H{"code": "not_found"})
+			return
+		}
+		data, err := svc.GetDefaultAvatar(c.Request.Context(), idx)
+		if err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"code": "not_found"})
+			return
+		}
+		c.Header("Cache-Control", "public, max-age=86400")
+		c.Data(http.StatusOK, "image/png", data)
+	}
 }
 
 // RegisterAdmin 把「按学号读画像」挂到管理台路由组。
@@ -61,6 +86,7 @@ func Register(r gin.IRouter, svc *Service, ctxUserID CtxUserIDOf, _ platform.Pro
 type profileResp struct {
 	StudentNo string `json:"studentNo,omitempty"`
 	Name      string `json:"name"`
+	Nickname  string `json:"nickname"`
 	College   string `json:"college"`
 	Major     string `json:"major"`
 	ClassName string `json:"className"`
@@ -69,6 +95,13 @@ type profileResp struct {
 	AvatarURL string `json:"avatarUrl"`
 	// IDCardSuffix4 仅在管理台详情端点填充。
 	IDCardSuffix4 string `json:"idCardSuffix4,omitempty"`
+}
+
+func toProfileResp(p platform.Profile) profileResp {
+	return profileResp{
+		Name: p.Name, Nickname: p.Nickname, College: p.College, Major: p.Major,
+		ClassName: p.ClassName, Grade: p.Grade, QQ: p.QQ, AvatarURL: p.AvatarURL,
+	}
 }
 
 func meHandler(svc *Service, ctxUserID CtxUserIDOf) gin.HandlerFunc {
@@ -83,14 +116,12 @@ func meHandler(svc *Service, ctxUserID CtxUserIDOf) gin.HandlerFunc {
 			writeUserError(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, profileResp{
-			Name: p.Name, College: p.College, Major: p.Major,
-			ClassName: p.ClassName, Grade: p.Grade, QQ: p.QQ, AvatarURL: p.AvatarURL,
-		})
+		c.JSON(http.StatusOK, toProfileResp(p))
 	}
 }
 
 type patchReq struct {
+	Nickname  *string `json:"nickname"`
 	QQ        *string `json:"qq"`
 	AvatarURL *string `json:"avatarUrl"`
 	// 注意：这里**刻意不接受**姓名、学院、专业等学校档案字段。
@@ -111,6 +142,10 @@ func patchProfileHandler(svc *Service, ctxUserID CtxUserIDOf) gin.HandlerFunc {
 		}
 		// 字段合法性校验：nil 表示不改；给了就查长度与形态，避免把超长值
 		// 或非 http(s) URL 写进画像。错误仍用 invalid_request，形状不变。
+		if err := ValidateNickname(req.Nickname); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_request"})
+			return
+		}
 		if err := ValidateExtras(req.QQ, req.AvatarURL); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"code": "invalid_request"})
 			return
@@ -120,7 +155,10 @@ func patchProfileHandler(svc *Service, ctxUserID CtxUserIDOf) gin.HandlerFunc {
 			writeUserError(c, err)
 			return
 		}
-		ex := Extras{QQ: cur.QQ, AvatarURL: cur.AvatarURL}
+		ex := Extras{Nickname: cur.Nickname, QQ: cur.QQ, AvatarURL: cur.AvatarURL}
+		if req.Nickname != nil {
+			ex.Nickname = *req.Nickname
+		}
 		if req.QQ != nil {
 			ex.QQ = *req.QQ
 		}
@@ -132,10 +170,7 @@ func patchProfileHandler(svc *Service, ctxUserID CtxUserIDOf) gin.HandlerFunc {
 			writeUserError(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, profileResp{
-			Name: p.Name, College: p.College, Major: p.Major,
-			ClassName: p.ClassName, Grade: p.Grade, QQ: p.QQ, AvatarURL: p.AvatarURL,
-		})
+		c.JSON(http.StatusOK, toProfileResp(p))
 	}
 }
 
