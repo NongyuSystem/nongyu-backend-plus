@@ -245,6 +245,9 @@ func outboundAllowlist(extra string) []string {
 		"webvpn.sicau.edu.cn",
 		// 学工系统：唯一数据源。tgt 换 access token、enterHall、student/detail 全打它。
 		"xsgz.sicau.edu.cn",
+		// 中国天气网实况接口：extras/weather 每轮定时拉三校区天气。
+		// 漏了会在白名单校验处直接 denied，表现为「天气一直是空」（2026-12-01 同类踩坑）。
+		"d1.weather.com.cn",
 	}
 	return append(base, parseAllowlist(extra)...)
 }

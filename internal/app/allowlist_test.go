@@ -22,6 +22,7 @@ func TestOutboundAllowlistCoversDataSources(t *testing.T) {
 		"xsgz.sicau.edu.cn",   // 学工系统：换 token / enterHall / detail（唯一数据源）
 		"jiaowu.sicau.edu.cn", // 教务：页面抓取
 		"webvpn.sicau.edu.cn", // WebVPN 网关
+		"d1.weather.com.cn",   // 中国天气网实况：extras/weather 定时拉取
 	}
 
 	got := outboundAllowlist("")

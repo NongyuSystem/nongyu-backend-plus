@@ -104,6 +104,7 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 		cancelRenew:   domains.cancelRenew,
 		renewDone:     domains.renewDone,
 		flushDone:     domains.flushDone,
+		weatherDone:   domains.weatherDone,
 		closeStore:    infra.closeTickets,
 		cache:         infra.cache,
 		pgAudit:       pgAudit,

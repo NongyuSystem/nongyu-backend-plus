@@ -90,6 +90,7 @@ type App struct {
 	renewDone   <-chan struct{}
 	renewOnce   sync.Once
 	flushDone   <-chan struct{}
+	weatherDone <-chan struct{}
 	closeStore  func() error
 	cache       *platform.RedisCache
 	pgAudit     *mail.PGAuditStore
@@ -169,6 +170,13 @@ func (a *App) stopRenew() {
 		if a.flushDone != nil {
 			select {
 			case <-a.flushDone:
+			case <-time.After(2 * time.Second):
+			}
+		}
+		// 等天气定时循环退出（同一 ctx）。
+		if a.weatherDone != nil {
+			select {
+			case <-a.weatherDone:
 			case <-time.After(2 * time.Second):
 			}
 		}

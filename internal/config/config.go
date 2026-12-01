@@ -109,6 +109,18 @@ type Config struct {
 	// 为空时不启用持久层，审计只写 slog。
 	DatabaseURL string
 
+	// 天气小功能（internal/extras/weather）配置。
+	// 数据源是中国天气网实况接口，免 key、国内可达；端点可覆盖以便换备源。
+	WeatherAPIBase string
+	// WeatherRefreshMin 是定时刷新间隔（分钟），<=0 时用默认 60。
+	WeatherRefreshMin int
+	// WeatherCacheTTLMin 是缓存存活时间（分钟），<=0 时用默认 65。
+	WeatherCacheTTLMin int
+	// 三校区对应的中国天气网城市 ID，空串时用实测默认值。
+	WeatherCityYaan       string
+	WeatherCityChengdu    string
+	WeatherCityDujiangyan string
+
 	// MinIO 对象存储配置（附件上传）。全部为空时回落到内存实现（仅本地开发）。
 	MinIOEndpoint  string
 	MinIOAccessKey string
@@ -164,6 +176,12 @@ func Load() (Config, error) {
 		CacheBreakerCooldownSec: envIntOr("CACHE_BREAKER_COOLDOWN_SEC", 5),
 		SemesterEndDates:        envOr("SEMESTER_END_DATES", "07-10,01-10"),
 		DatabaseURL:             envOr("DATABASE_URL", ""),
+		WeatherAPIBase:          envOr("WEATHER_API_BASE", ""),
+		WeatherRefreshMin:       envIntOr("WEATHER_REFRESH_MIN", 60),
+		WeatherCacheTTLMin:      envIntOr("WEATHER_CACHE_TTL_MIN", 65),
+		WeatherCityYaan:         envOr("WEATHER_CITY_YAAN", ""),
+		WeatherCityChengdu:      envOr("WEATHER_CITY_CHENGDU", ""),
+		WeatherCityDujiangyan:   envOr("WEATHER_CITY_DUJIANGYAN", ""),
 		MinIOEndpoint:           envOr("MINIO_ENDPOINT", ""),
 		MinIOAccessKey:          envOr("MINIO_ACCESS_KEY", ""),
 		MinIOSecretKey:          envOr("MINIO_SECRET_KEY", ""),

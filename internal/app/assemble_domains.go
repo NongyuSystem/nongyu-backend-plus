@@ -28,6 +28,7 @@ import (
 	"nongyu-backend-plus/internal/content/post/store"
 	"nongyu-backend-plus/internal/extras/release"
 	"nongyu-backend-plus/internal/extras/track"
+	"nongyu-backend-plus/internal/extras/weather"
 	identityflow "nongyu-backend-plus/internal/identity/flow"
 	identityuser "nongyu-backend-plus/internal/identity/user"
 	"nongyu-backend-plus/internal/message"
@@ -52,6 +53,7 @@ type domainDeps struct {
 	flushDone   <-chan struct{}
 	notifier    *notify.Notifier
 	trackSvc    *track.Service
+	weatherDone <-chan struct{}
 }
 
 // buildDomains 构造并注册全部业务域路由。
@@ -218,6 +220,36 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	// 慢慢同步回 Redis，避免恢复瞬间把 Redis 打满。无缓存时退化为空循环。
 	if infra.cache != nil {
 		d.flushDone = runCacheFlusher(renewCtx, infra.cache, logger)
+	}
+
+	// ── 天气小功能（internal/extras/weather）─────────────────────
+	//
+	// 定时拉三校区天气写入缓存；接口只读缓存，缓存空由预热/定时填充。
+	// 复用 renewCtx：Shutdown 时 cancel 即停（与续期/回灌同一生命周期）。
+	// 城市 ID 走配置，空串回落到实测默认值（见 weather.DefaultCityCatalog）。
+	weatherCities := weather.DefaultCityCatalog()
+	if cfg.WeatherCityYaan != "" {
+		weatherCities.Yaan = cfg.WeatherCityYaan
+	}
+	if cfg.WeatherCityChengdu != "" {
+		weatherCities.Chengdu = cfg.WeatherCityChengdu
+	}
+	if cfg.WeatherCityDujiangyan != "" {
+		weatherCities.Dujiangyan = cfg.WeatherCityDujiangyan
+	}
+	weatherSvc := weather.New(weather.Options{
+		Source:          weather.NewHTTPSource(infra.doer, cfg.WeatherAPIBase),
+		Cache:           weather.RedisCache(infra.cache), // nil → service 内部用内存兜底
+		Cities:          weatherCities,
+		Clock:           clock,
+		TTL:             time.Duration(cfg.WeatherCacheTTLMin) * time.Minute,
+		RefreshInterval: time.Duration(cfg.WeatherRefreshMin) * time.Minute,
+		Logger:          logger,
+	})
+	// 只在真实出站（HTTPEnforce=true，生产默认）时启动后台预热+刷新。
+	// 关掉出站闸口的测试/骨架环境用 MockHTTPDoer，不该有网络任务污染其零出站断言。
+	if cfg.HTTPEnforce {
+		d.weatherDone = weatherSvc.Run(renewCtx) // goroutine 内先预热，再周期刷新
 	}
 
 	// ── 内容域（map #43 / Spec 六类常见功能）─────────────────────
@@ -409,7 +441,9 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 				server.ScopeApp),
 		)
 		apikey.RegisterPublic(sessionGroup, amapKeySvc)
-		logger.Info("高德密钥池已装配：取用端点需会话")
+		// 天气查询同样要求会话：挂在同一个 sessionGroup 上。
+		weather.RegisterSession(sessionGroup, weatherSvc)
+		logger.Info("高德密钥池已装配：取用端点需会话；天气查询已挂载")
 	} else {
 		logger.Warn("高德密钥池取用端点未挂载：需要 AUTH_KEY 与身份域才能要求会话")
 	}
