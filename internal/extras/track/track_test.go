@@ -6,14 +6,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"nongyu-backend-plus/internal/track/store"
+	"nongyu-backend-plus/internal/extras/track/store"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
-	"nongyu-backend-plus/internal/track"
+	"nongyu-backend-plus/internal/extras/track"
 )
 
 func init() { gin.SetMode(gin.TestMode) }

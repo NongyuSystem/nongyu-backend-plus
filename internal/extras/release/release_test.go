@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"nongyu-backend-plus/internal/apperr"
+	"nongyu-backend-plus/internal/extras/release"
+	releasestore "nongyu-backend-plus/internal/extras/release/store"
 	"nongyu-backend-plus/internal/platform"
-	"nongyu-backend-plus/internal/release"
-	releasestore "nongyu-backend-plus/internal/release/store"
 )
 
 func newSvc(t *testing.T) (*release.Service, *releasestore.ReleaseMemoryRepo, *platform.MemoryObjectStore) {

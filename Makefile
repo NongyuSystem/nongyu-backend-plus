@@ -60,7 +60,7 @@ test-pg:
 
 # 只跑本 effort 新增四域的测试（改这几块时的快速反馈）。
 test-track:
-	go test ./internal/content/... ./internal/message/... ./internal/track/... ./internal/app/... -count=1
+	go test ./internal/content/... ./internal/message/... ./internal/extras/track/... ./internal/app/... -count=1
 
 # 静态检查
 vet:

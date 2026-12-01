@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"nongyu-backend-plus/internal/apikey"
 	"nongyu-backend-plus/internal/apperr"
+	"nongyu-backend-plus/internal/extras/apikey"
 )
 
 // KeyMemoryRepo 是 apikey.Repo 的内存实现。

@@ -5,14 +5,14 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	apikeystore "nongyu-backend-plus/internal/apikey/store"
-	classroomstore "nongyu-backend-plus/internal/classroom/store"
 	announcementstore "nongyu-backend-plus/internal/content/announcement/store"
 	poststore "nongyu-backend-plus/internal/content/post/store"
+	apikeystore "nongyu-backend-plus/internal/extras/apikey/store"
+	classroomstore "nongyu-backend-plus/internal/extras/classroom/store"
+	releasestore "nongyu-backend-plus/internal/extras/release/store"
+	trackstore "nongyu-backend-plus/internal/extras/track/store"
 	messagestore "nongyu-backend-plus/internal/message/store"
-	releasestore "nongyu-backend-plus/internal/release/store"
 	skinstore "nongyu-backend-plus/internal/skin/store"
-	trackstore "nongyu-backend-plus/internal/track/store"
 )
 
 // newPGRepoBundle 构造四个域的 PostgreSQL 仓储。

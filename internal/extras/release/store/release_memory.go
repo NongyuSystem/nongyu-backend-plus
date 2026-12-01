@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"nongyu-backend-plus/internal/release"
+	"nongyu-backend-plus/internal/extras/release"
 )
 
 // ReleaseMemoryRepo 是 release.Repo 的内存实现。

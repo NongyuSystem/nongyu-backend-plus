@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"nongyu-backend-plus/internal/release"
+	"nongyu-backend-plus/internal/extras/release"
 )
 
 // ReleasePGRepo 是 release.Repo 的 **PostgreSQL 实现**。

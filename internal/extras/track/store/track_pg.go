@@ -18,7 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"nongyu-backend-plus/internal/track"
+	"nongyu-backend-plus/internal/extras/track"
 )
 
 // TrackPGRepo 是 track.Repo 的 PostgreSQL 实现。

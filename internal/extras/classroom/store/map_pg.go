@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"nongyu-backend-plus/internal/apperr"
-	"nongyu-backend-plus/internal/classroom"
+	"nongyu-backend-plus/internal/extras/classroom"
 )
 
 // MapPGRepo 是 classroom.MapRepo 的 PostgreSQL 实现（规格 §6.1）。

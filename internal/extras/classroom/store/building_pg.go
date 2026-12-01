@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"nongyu-backend-plus/internal/apperr"
-	"nongyu-backend-plus/internal/classroom"
+	"nongyu-backend-plus/internal/extras/classroom"
 )
 
 // BuildingPGRepo 是 classroom.Repo 的 PostgreSQL 实现。

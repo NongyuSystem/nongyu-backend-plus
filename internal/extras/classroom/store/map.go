@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"nongyu-backend-plus/internal/apperr"
-	"nongyu-backend-plus/internal/classroom"
+	"nongyu-backend-plus/internal/extras/classroom"
 )
 
 // MapMemoryRepo 是 classroom.MapRepo 的内存实现。

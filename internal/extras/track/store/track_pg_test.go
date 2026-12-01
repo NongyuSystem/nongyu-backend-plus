@@ -11,15 +11,15 @@ package store_test
 import (
 	"context"
 	poststore "nongyu-backend-plus/internal/content/post/store"
-	trackstore "nongyu-backend-plus/internal/track/store"
+	trackstore "nongyu-backend-plus/internal/extras/track/store"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"nongyu-backend-plus/internal/content/post"
+	"nongyu-backend-plus/internal/extras/track"
 	"nongyu-backend-plus/internal/platform/pg"
-	"nongyu-backend-plus/internal/track"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )

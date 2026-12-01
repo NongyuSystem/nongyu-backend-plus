@@ -7,8 +7,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"nongyu-backend-plus/internal/apikey"
 	"nongyu-backend-plus/internal/apperr"
+	"nongyu-backend-plus/internal/extras/apikey"
 )
 
 // KeyPGRepo 是 apikey.Repo 的 PostgreSQL 实现。

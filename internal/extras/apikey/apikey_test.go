@@ -11,8 +11,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"nongyu-backend-plus/internal/apikey"
-	"nongyu-backend-plus/internal/apikey/store"
+	"nongyu-backend-plus/internal/extras/apikey"
+	"nongyu-backend-plus/internal/extras/apikey/store"
 	"nongyu-backend-plus/internal/platform"
 )
 

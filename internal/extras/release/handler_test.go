@@ -17,9 +17,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"nongyu-backend-plus/internal/extras/release"
+	releasestore "nongyu-backend-plus/internal/extras/release/store"
 	"nongyu-backend-plus/internal/platform"
-	"nongyu-backend-plus/internal/release"
-	releasestore "nongyu-backend-plus/internal/release/store"
 )
 
 // newReleaseRouter 构造一个只挂本域路由的 gin 引擎（不穿全局鉴权——

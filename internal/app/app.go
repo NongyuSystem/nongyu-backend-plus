@@ -39,11 +39,11 @@ import (
 
 	"nongyu-backend-plus/internal/app/notify"
 	"nongyu-backend-plus/internal/config"
+	"nongyu-backend-plus/internal/extras/track"
 	identitylogin "nongyu-backend-plus/internal/identity/login"
 	"nongyu-backend-plus/internal/platform"
 	"nongyu-backend-plus/internal/platform/mail"
 	"nongyu-backend-plus/internal/school/schoolauth"
-	"nongyu-backend-plus/internal/track"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"

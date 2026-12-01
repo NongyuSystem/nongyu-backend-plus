@@ -26,23 +26,23 @@ import (
 	"nongyu-backend-plus/internal/content/announcement"
 	"nongyu-backend-plus/internal/content/post"
 	"nongyu-backend-plus/internal/content/post/store"
+	"nongyu-backend-plus/internal/extras/release"
+	"nongyu-backend-plus/internal/extras/track"
 	identityflow "nongyu-backend-plus/internal/identity/flow"
 	identityuser "nongyu-backend-plus/internal/identity/user"
 	"nongyu-backend-plus/internal/message"
 	"nongyu-backend-plus/internal/platform"
 	"nongyu-backend-plus/internal/platform/mail"
-	"nongyu-backend-plus/internal/release"
 	"nongyu-backend-plus/internal/school/jiaowu"
 	"nongyu-backend-plus/internal/school/presence"
 	"nongyu-backend-plus/internal/school/secondclass"
 	"nongyu-backend-plus/internal/server"
 	"nongyu-backend-plus/internal/skin"
-	"nongyu-backend-plus/internal/track"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"nongyu-backend-plus/internal/apikey"
-	"nongyu-backend-plus/internal/classroom"
+	"nongyu-backend-plus/internal/extras/apikey"
+	"nongyu-backend-plus/internal/extras/classroom"
 )
 
 // domainDeps 是装配第四阶段的产物：需要挂到 App 上的运行时句柄。

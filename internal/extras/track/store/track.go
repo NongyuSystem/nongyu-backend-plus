@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"nongyu-backend-plus/internal/track"
+	"nongyu-backend-plus/internal/extras/track"
 )
 
 // TrackMemoryRepo 是 track.Repo 的内存实现。

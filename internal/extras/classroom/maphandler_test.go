@@ -17,8 +17,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"nongyu-backend-plus/internal/classroom"
-	"nongyu-backend-plus/internal/classroom/store"
+	"nongyu-backend-plus/internal/extras/classroom"
+	"nongyu-backend-plus/internal/extras/classroom/store"
 	"nongyu-backend-plus/internal/platform"
 )
 

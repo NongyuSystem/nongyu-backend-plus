@@ -3,7 +3,7 @@ package classroom_test
 import (
 	"testing"
 
-	"nongyu-backend-plus/internal/classroom"
+	"nongyu-backend-plus/internal/extras/classroom"
 )
 
 // 本文件锁住「教室名 → 楼栋键」的归一化规则。

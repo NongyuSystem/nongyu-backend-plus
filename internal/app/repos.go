@@ -9,22 +9,22 @@ import (
 
 	"nongyu-backend-plus/internal/content/announcement"
 	"nongyu-backend-plus/internal/content/post"
+	"nongyu-backend-plus/internal/extras/release"
+	"nongyu-backend-plus/internal/extras/track"
 	"nongyu-backend-plus/internal/message"
 	"nongyu-backend-plus/internal/platform"
-	"nongyu-backend-plus/internal/release"
 	"nongyu-backend-plus/internal/skin"
-	"nongyu-backend-plus/internal/track"
 
-	"nongyu-backend-plus/internal/apikey"
-	apikeystore "nongyu-backend-plus/internal/apikey/store"
-	"nongyu-backend-plus/internal/classroom"
-	classroomstore "nongyu-backend-plus/internal/classroom/store"
 	announcementstore "nongyu-backend-plus/internal/content/announcement/store"
 	poststore "nongyu-backend-plus/internal/content/post/store"
+	"nongyu-backend-plus/internal/extras/apikey"
+	apikeystore "nongyu-backend-plus/internal/extras/apikey/store"
+	"nongyu-backend-plus/internal/extras/classroom"
+	classroomstore "nongyu-backend-plus/internal/extras/classroom/store"
+	releasestore "nongyu-backend-plus/internal/extras/release/store"
+	trackstore "nongyu-backend-plus/internal/extras/track/store"
 	messagestore "nongyu-backend-plus/internal/message/store"
-	releasestore "nongyu-backend-plus/internal/release/store"
 	skinstore "nongyu-backend-plus/internal/skin/store"
-	trackstore "nongyu-backend-plus/internal/track/store"
 )
 
 // 本文件是「存储实现选择」的唯一决策点。
