@@ -26,6 +26,7 @@ import (
 	"nongyu-backend-plus/internal/content/announcement"
 	"nongyu-backend-plus/internal/content/post"
 	"nongyu-backend-plus/internal/content/post/store"
+	"nongyu-backend-plus/internal/extras/about"
 	"nongyu-backend-plus/internal/extras/release"
 	"nongyu-backend-plus/internal/extras/track"
 	"nongyu-backend-plus/internal/extras/weather"
@@ -359,6 +360,25 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	release.RegisterSession(engine, releaseSvc)
 	logger.Info("应用发布域已装配：App 侧 3 条只读（最新版本/最新包/指定版本包）")
 
+	// ── 关于农屿域 ──────────────────────────────────────────────
+	//
+	// 版本历史 / 荣誉 / 开发人员 / 协议条款，全部 App 侧只读、管理端写入。
+	// 与发布域同一口径：**不进 publicReadablePaths**（所有业务都要认证），
+	// 签名仍由全局中间件要求。
+	//
+	// 「当前版本」标记通过注入函数现取，about 域不 import release 域：
+	// 它只要一个 versionCode，为此建立域间依赖会把历史读路径绑到发布域的
+	// 全部细节上。取不到（未配发布仓储）时所有条目 current=false，历史照常返回。
+	aboutSvc := about.New(about.Options{Repo: repos.About})
+	about.RegisterSession(engine, aboutSvc, func(c *gin.Context) (int64, bool) {
+		rec, err := releaseSvc.Latest(c.Request.Context(), c.Query("applicationId"))
+		if err != nil || rec == nil {
+			return 0, false
+		}
+		return rec.VersionCode, true
+	})
+	logger.Info("关于域已装配：App 侧 4 条只读（历史/荣誉/人员/协议）")
+
 	// 用户行为埋点（map #43 / Spec 六类常见功能）。
 	//
 	// 三条硬约束都在业务侧兜住：信封统一、脱敏三步顺序、缓冲满不返 503。
@@ -522,6 +542,10 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 			uid := c.GetString(server.CtxUserID)
 			return uid, uid != "" && uid != "0"
 		})
+		// 关于农屿：历史 / 荣誉 / 人员 / 条款的写入（管理端）。
+		// 与发布域同一套 admin 会话 + role 门槛：这些内容会直接出现在
+		// 「关于」页对全体用户展示，改错一行就是公开的信息错误。
+		about.RegisterAdmin(adminGroup, aboutSvc)
 		// 按学号读画像：与 /admin/* 同一套门槛（admin 会话 + role>=1）。
 		if id.userSvc != nil {
 			identityuser.RegisterAdmin(adminGroup, id.userSvc, id.store)

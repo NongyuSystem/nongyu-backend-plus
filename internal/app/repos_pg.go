@@ -7,6 +7,7 @@ import (
 
 	announcementstore "nongyu-backend-plus/internal/content/announcement/store"
 	poststore "nongyu-backend-plus/internal/content/post/store"
+	aboutstore "nongyu-backend-plus/internal/extras/about/store"
 	apikeystore "nongyu-backend-plus/internal/extras/apikey/store"
 	classroomstore "nongyu-backend-plus/internal/extras/classroom/store"
 	releasestore "nongyu-backend-plus/internal/extras/release/store"
@@ -41,6 +42,7 @@ func newPGRepoBundle(pool *pgxpool.Pool, now func() time.Time) (repoBundle, erro
 		Buildings:     classroomstore.NewBuildingPGRepo(pool, now),
 		Maps:          classroomstore.NewMapPGRepo(pool, now),
 		AMapKeys:      apikeystore.NewKeyPGRepo(pool),
+		About:         aboutstore.NewAboutPGRepo(pool),
 		Mode:          storeModePostgres,
 	}, nil
 }

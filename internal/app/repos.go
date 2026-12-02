@@ -17,6 +17,8 @@ import (
 
 	announcementstore "nongyu-backend-plus/internal/content/announcement/store"
 	poststore "nongyu-backend-plus/internal/content/post/store"
+	"nongyu-backend-plus/internal/extras/about"
+	aboutstore "nongyu-backend-plus/internal/extras/about/store"
 	"nongyu-backend-plus/internal/extras/apikey"
 	apikeystore "nongyu-backend-plus/internal/extras/apikey/store"
 	"nongyu-backend-plus/internal/extras/classroom"
@@ -69,6 +71,8 @@ type repoBundle struct {
 	Maps classroom.MapRepo
 	// AMapKeys 是高德密钥池（存密文）。
 	AMapKeys apikey.Repo
+	// About 是「关于农屿」四块内容（版本历史 / 荣誉 / 人员 / 协议条款）。
+	About about.Repo
 	// Mode 供日志与 /status 报告「现在到底用的哪套」。
 	// 这个值必须如实反映实现，否则运维会误以为数据在库里。
 	Mode storeMode
@@ -91,6 +95,7 @@ func newRepoBundle(pool *pgxpool.Pool, now func() time.Time) (repoBundle, error)
 			Buildings:     classroomstore.NewBuildingMemoryRepo(now),
 			Maps:          classroomstore.NewMapMemoryRepo(now),
 			AMapKeys:      apikeystore.NewKeyMemoryRepo(),
+			About:         aboutstore.NewAboutMemoryRepo(),
 			Mode:          storeModeMemory,
 		}, nil
 	}
