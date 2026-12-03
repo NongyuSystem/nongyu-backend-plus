@@ -193,12 +193,18 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		if id.loginSvc != nil && id.sessionSvc != nil && id.userSvc != nil {
 			// 注入 UserRepo 以记录登录审计（IP/设备/时间，issue #29）。
 			flowSvc := identityflow.New(id.loginSvc, id.sessionSvc, id.userSvc, clock).WithUserRepo(id.store)
+			// 账号自助管理（绑定邮箱 / 注销解绑）要读写登录方式。
+			flowSvc.WithLoginMethods(id.store)
 			if id.jwSrc != nil {
 				// 登出时清掉学校凭据（tgt）：ADR-0001 第 3 条「退出登录即清除」。
 				// 用同一个桥，它的 ClearCredential 直接委托 TGTManager.Clear。
 				flowSvc.WithCredentialCleaner(bridge.NewJiaowuSession(id.jwSrc))
 			}
 			identityflow.Register(engine, flowSvc, httpStack.tokenV)
+			// 账号自助管理：登录设备 / 绑定邮箱 / 改密码 / 冻结 / 注销。
+			// 与上面同一套 App 会话口径；身份只从 context 取。
+			identityflow.RegisterAccount(engine, flowSvc)
+			logger.Info("身份域账号管理已装配：设备 3 条 + 邮箱 2 条 + 密码 1 条 + 冻结/解冻 2 条 + 注销 1 条")
 		}
 		if id.userSvc != nil {
 			// 本人端点挂普通 engine；按学号读画像属于管理台，挂到下面的

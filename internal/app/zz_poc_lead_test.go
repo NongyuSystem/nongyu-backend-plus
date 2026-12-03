@@ -86,6 +86,15 @@ func (s pocSessionStore) Revoke(context.Context, string) error { return nil }
 func (s pocSessionStore) RevokeByUserScope(context.Context, int64, platform.SessionScope) (int, error) {
 	return 0, nil
 }
+func (s pocSessionStore) ListSessions(context.Context, int64, platform.SessionScope, time.Time) ([]platform.Session, error) {
+	return nil, nil
+}
+func (s pocSessionStore) RevokeOthers(context.Context, int64, platform.SessionScope, string) (int, error) {
+	return 0, nil
+}
+func (s pocSessionStore) RevokeOne(context.Context, int64, platform.SessionScope, string) (int, error) {
+	return 0, nil
+}
 
 // pocApp 重建装配层的鉴权链，返回 engine 与「普通学生」的合法 Bearer 令牌。
 func pocApp(t *testing.T, rateLimit int) (*gin.Engine, string) {

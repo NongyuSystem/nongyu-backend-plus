@@ -202,6 +202,96 @@ func (s *Service) RevokeAll(ctx context.Context, userID int64, scope platform.Se
 	if err != nil {
 		return 0, identity.WrapError(identity.CodeInternal, "吊销会话失败", err)
 	}
+	// 缓存层不逐条打吊销标记：App 是单设备语义，换设备时旧会话本来就会被顶替，
+	// 这里多打一遍只是让 Redis 多一次写，而权威库已经把它标成吊销态了。
+	return n, nil
+}
+
+// Device 是「登录设备」列表里的一条。
+//
+// 本仓没有独立的 devices 表：App 单设备语义下，一条有效会话 = 一台在线设备。
+// DeviceID 是客户端上报的设备标识（登录时随 deviceId 提交）。
+type Device struct {
+	SessionID string
+	DeviceID  string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	// Current 标记这条是否就是发起本次请求的那条会话。
+	//
+	// 由服务层算好，客户端不必自己比对 session_id——客户端手里只有令牌，
+	// 拿不到会话 id，让它比对等于要求它反解令牌。
+	Current bool
+}
+
+// Devices 返回该用户在某 scope 下的在线设备（有效会话），当前会话排在最前。
+func (s *Service) Devices(ctx context.Context, userID int64, scope platform.SessionScope, currentSessionID string) ([]Device, error) {
+	rows, err := s.sessions.ListSessions(ctx, userID, scope, s.clock.Now())
+	if err != nil {
+		return nil, identity.WrapError(identity.CodeInternal, "读取登录设备失败", err)
+	}
+	out := make([]Device, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, Device{
+			SessionID: r.ID,
+			DeviceID:  r.DeviceID,
+			CreatedAt: r.CreatedAt,
+			ExpiresAt: r.ExpiresAt,
+			Current:   r.ID == currentSessionID,
+		})
+	}
+	// 当前设备排最前：客户端「登录设备」页的第一行应当是「本机」。
+	// 用稳定排序，其余仍保持仓储给的「新在前」顺序。
+	sortDevicesCurrentFirst(out)
+	return out, nil
+}
+
+// sortDevicesCurrentFirst 把 Current=true 的那条挪到最前，其余相对顺序不变。
+func sortDevicesCurrentFirst(list []Device) {
+	for i := 1; i < len(list); i++ {
+		if list[i].Current && !list[i-1].Current {
+			cur := list[i]
+			copy(list[1:i+1], list[0:i])
+			list[0] = cur
+			return
+		}
+	}
+}
+
+// KickOther 踢掉「除当前会话外」的全部设备，返回实际踢掉条数。
+//
+// 为什么不是「按设备 id 踢」：App 是单设备语义，登录新设备时旧会话已被顶替，
+// 列表里除当前那条外本来就不该有别的；用户点「其他设备下线」想要的语义是
+// 「把现在不在我手上的一切都清掉」，按 id 踢反而要客户端为每台设备发一次请求。
+//
+// 必须保留当前会话：用 RevokeAll 会把用户自己一并踢下线（表现为
+// 「点了一下踢下线，结果自己也退出登录了」）。
+func (s *Service) KickOther(ctx context.Context, userID int64, scope platform.SessionScope, currentSessionID string) (int, error) {
+	if currentSessionID == "" {
+		return 0, identity.NewError(identity.CodeUnauthorized, "缺少当前会话")
+	}
+	n, err := s.sessions.RevokeOthers(ctx, userID, scope, currentSessionID)
+	if err != nil {
+		return 0, identity.WrapError(identity.CodeInternal, "踢下线失败", err)
+	}
+	return n, nil
+}
+
+// KickSession 按会话 id 踢掉一台设备，返回受影响条数（0 表示该会话不属于本人或已失效）。
+//
+// 归属校验在 SQL 里用 user_id 一起过滤，而不是先读再判：先读再判会留下
+// 「读完之后被吊销」的窗口，而带了 user_id 的 UPDATE 天然没有这个窗口。
+func (s *Service) KickSession(ctx context.Context, userID int64, scope platform.SessionScope, sessionID, currentSessionID string) (int, error) {
+	if sessionID == "" {
+		return 0, identity.NewError(identity.CodeUnauthorized, "会话 id 不能为空")
+	}
+	if sessionID == currentSessionID {
+		// 踢自己走「登出」：语义不同（登出会连带清学校凭据），不能悄悄替用户做。
+		return 0, identity.NewError(identity.CodeConflict, "不能用踢下线结束当前设备，请使用退出登录")
+	}
+	n, err := s.sessions.RevokeOne(ctx, userID, scope, sessionID)
+	if err != nil {
+		return 0, identity.WrapError(identity.CodeInternal, "踢下线失败", err)
+	}
 	return n, nil
 }
 

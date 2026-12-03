@@ -229,6 +229,59 @@ func (s *Service) UpdateExtras(ctx context.Context, userID int64, ex Extras) (pl
 	return existing, nil
 }
 
+// UpdateEmail 把邮箱写回画像（绑定/换绑邮箱后调用）。
+//
+// 与 UpdateExtras 分开：那个是「本人改昵称头像」，这个是「绑定登录方式后同步展示字段」，
+// 两者的触发时机与校验都不同，混在一起会让 UpdateExtras 不得不再接受一个「允许写 email」开关。
+func (s *Service) UpdateEmail(ctx context.Context, userID int64, email string) error {
+	existing, err := s.profiles.ByUserID(ctx, userID)
+	if platform.IsNotFound(err) {
+		return identity.NewError(identity.CodeUnauthorized, "画像尚未建立，请先完成学校认证登录")
+	}
+	if err != nil {
+		return identity.WrapError(identity.CodeInternal, "读取画像失败", err)
+	}
+	existing.Email = strings.TrimSpace(email)
+	if err := s.profiles.Upsert(ctx, existing); err != nil {
+		return identity.WrapError(identity.CodeInternal, "写入画像失败", err)
+	}
+	return nil
+}
+
+// ErasePersonalInfo 擦除画像里**可识别个人**的字段（注销账号时调用）。
+//
+// 保留哪些：学号与姓名是「这个账号曾存在」的最小事实，用于审计与内容归属；
+// 清掉哪些：身份证密文、电话、家庭地址、QQ、邮箱、生日、火车站点等。
+//
+// 各台服务器上的**内容**（帖子、消息）不在这里删：它们由各自业务域按自己的
+// 语义决定保留还是软删，身份域擅自删别人的内容会造成跨域越权。
+func (s *Service) ErasePersonalInfo(ctx context.Context, userID int64) error {
+	existing, err := s.profiles.ByUserID(ctx, userID)
+	if platform.IsNotFound(err) {
+		return nil // 没有画像就没有可擦的，幂等
+	}
+	if err != nil {
+		return identity.WrapError(identity.CodeInternal, "读取画像失败", err)
+	}
+	existing.IDCardSealed = nil
+	existing.IDCardSuffix4 = ""
+	existing.QQ = ""
+	existing.Email = ""
+	existing.PersonalPhone = ""
+	existing.HomePhone = ""
+	existing.HomeAddress = ""
+	existing.TrainStation = ""
+	existing.Birthday = ""
+	existing.AvatarSourceURL = ""
+	existing.AvatarURL = ""
+	// 昵称重置为「用户+ID」的默认值，而不是清空：清空会让历史帖子显示成无名。
+	existing.Nickname = ResolveNickname(userID, "")
+	if err := s.profiles.Upsert(ctx, existing); err != nil {
+		return identity.WrapError(identity.CodeInternal, "擦除个人信息失败", err)
+	}
+	return nil
+}
+
 // Brief 实现 platform.StudentBriefReader：只回最小字段集，供其它业务域读。
 func (s *Service) Brief(ctx context.Context, studentNo string) (platform.StudentBrief, error) {
 	u, err := s.users.ByStudentNo(ctx, studentNo)

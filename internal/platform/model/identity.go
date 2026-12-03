@@ -205,6 +205,30 @@ type SessionStore interface {
 	// RevokeByUserScope 吊销某用户在某 scope 下的全部有效会话，返回受影响条数。
 	// 用于「App 单设备登录顶替」与「管理台强制下线」。
 	RevokeByUserScope(ctx context.Context, userID int64, scope SessionScope) (int, error)
+
+	// ── 登录设备管理（客户端「登录设备」页）──────────────────────
+	//
+	// 以下三条是本轮新增。「设备」在本仓的规范表述是**一条会话**：
+	// App 侧一旦换设备登录就顶替旧会话，所以「该用户当前有几台设备在线」
+	// 等于「该用户有几条有效会话」。不单独建 devices 表——那会造出
+	// 「设备表说有这台，会话表说没有了」这类第二个真值来源。
+
+	// ListSessions 返回某用户某 scope 下的**未吊销且未过期**会话，按创建时间倒序。
+	//
+	// 已过期/已吊销的不下发：客户端列出来只会让用户点「踢下线」时踢一个
+	// 早就失效的东西，从而误以为「踢了还在」。
+	ListSessions(ctx context.Context, userID int64, scope SessionScope, now time.Time) ([]Session, error)
+
+	// RevokeOthers 吊销该用户该 scope 下**除 keepID 以外**的全部有效会话。
+	// keepID 传空串表示全部吊销。返回受影响条数。
+	RevokeOthers(ctx context.Context, userID int64, scope SessionScope, keepID string) (int, error)
+
+	// RevokeOne 按 (userID, scope, sessionID) 吊销一条会话，返回受影响条数。
+	//
+	// 归属校验写在 SQL 的 WHERE 里而不是先读后判：先读后判会留下
+	// 「读完之后被吊销」的窗口，也会让「属于别人」与「已失效」两种情况的
+	// 处理分叉。0 条即表示「不属于该用户」或「已失效」，两者对外同一形状。
+	RevokeOne(ctx context.Context, userID int64, scope SessionScope, sessionID string) (int, error)
 }
 
 // StudentBrief 是给其它业务域读取画像的**最小字段集**。

@@ -142,6 +142,15 @@ func (zzIdSessions) Revoke(context.Context, string) error { return nil }
 func (zzIdSessions) RevokeByUserScope(context.Context, int64, platform.SessionScope) (int, error) {
 	return 0, nil
 }
+func (zzIdSessions) ListSessions(context.Context, int64, platform.SessionScope, time.Time) ([]platform.Session, error) {
+	return nil, nil
+}
+func (zzIdSessions) RevokeOthers(context.Context, int64, platform.SessionScope, string) (int, error) {
+	return 0, nil
+}
+func (zzIdSessions) RevokeOne(context.Context, int64, platform.SessionScope, string) (int, error) {
+	return 0, nil
+}
 
 // zzIdSecrets 实现 login.Secrets：可逆（便于 LoginByPassword 读回），并记录最后一次
 // Seal 的明文，用来证明「客户端自报的 password 被原样写进密码镜像」。

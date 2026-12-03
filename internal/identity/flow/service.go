@@ -30,6 +30,9 @@ type Service struct {
 	clock    platform.Clock
 	// userRepo 用于登录审计（TouchLogin，issue #29）。可为 nil（单测注入时可省）。
 	userRepo platform.UserRepo
+	// methods 是登录方式仓储，账号自助管理（绑定邮箱 / 注销解绑）要用。
+	// 可为 nil：未注入时相关端点会返回明确错误，而不是空指针。
+	methods platform.LoginMethodRepo
 	// credentialCleaner 在登出时清理该用户的学校凭据（tgt）。
 	// 可为 nil：未注入时跳过，不影响登出本身。
 	credentialCleaner CredentialCleaner
@@ -61,6 +64,14 @@ func New(loginSvc *login.Service, sessionSvc *session.Service, users *identityus
 // 未注入时 TouchLogin 静默跳过（审计缺失不应阻断登录）。
 func (s *Service) WithUserRepo(r platform.UserRepo) *Service {
 	s.userRepo = r
+	return s
+}
+
+// WithLoginMethods 注入登录方式仓储，供账号自助管理（绑定邮箱、注销时解绑）使用。
+//
+// 同样是 setter：未注入时这些端点返回明确错误，既有装配点与测试不必全改。
+func (s *Service) WithLoginMethods(m platform.LoginMethodRepo) *Service {
+	s.methods = m
 	return s
 }
 

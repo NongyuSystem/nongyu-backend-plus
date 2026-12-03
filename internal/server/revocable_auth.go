@@ -162,6 +162,12 @@ var publicPaths = []string{
 	"/identity/login",    // 四种登录方式（含 /identity/login/admin）
 	"/identity/mailcode", // 发送验证码
 	"/identity/register", // 独立注册入口
+	// 解冻账号：冻结会把该用户的**全部会话**吊销，此时他手上没有任何可用令牌；
+	// 若解冻也要求会话，冻结就成了不可逆操作（等价于注销）。
+	// 它靠请求体里的「学号 + 密码」证明身份，与 /identity/login 同一性质：
+	// 都是「没有身份时用凭据换取一个身份状态」。
+	// 仍然要求 NY1 请求签名（中间件顺序：签名在鉴权之前），因此不是对公网裸奔。
+	"/identity/unfreeze",
 }
 
 // publicReadablePaths 是**公开可读的业务内容**路径（无尾斜杠形式）。

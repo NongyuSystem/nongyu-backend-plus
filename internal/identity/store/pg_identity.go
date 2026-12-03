@@ -373,3 +373,65 @@ func (s *PGIdentityStore) RevokeByUserScope(ctx context.Context, userID int64, s
 	}
 	return int(tag.RowsAffected()), nil
 }
+
+// ListSessions 实现 model.SessionStore：只返回未吊销且未过期的会话。
+//
+// 过期判定用调用方传入的 now 而不是 SQL 的 now()：测试要能用固定时钟，
+// 而「现在几点」在本仓一律由注入的 Clock 决定（与 session.Active 同口径）。
+func (s *PGIdentityStore) ListSessions(ctx context.Context, userID int64, scope model.SessionScope, now time.Time) ([]model.Session, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, user_id, scope, device_id, expires_at, revoked_at, created_at
+		  FROM sessions
+		 WHERE user_id = $1 AND scope = $2 AND revoked_at IS NULL AND expires_at > $3
+		 ORDER BY created_at DESC, id DESC`,
+		userID, string(scope), now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.Session, 0, 4)
+	for rows.Next() {
+		var sess model.Session
+		var sc string
+		if err := rows.Scan(&sess.ID, &sess.UserID, &sc, &sess.DeviceID,
+			&sess.ExpiresAt, &sess.RevokedAt, &sess.CreatedAt); err != nil {
+			return nil, err
+		}
+		sess.Scope = model.SessionScope(sc)
+		out = append(out, sess)
+	}
+	return out, rows.Err()
+}
+
+// RevokeOthers 实现 model.SessionStore：吊销除 keepID 外的全部有效会话。
+// 「踢掉其他设备」必须走这一条而不是 RevokeByUserScope：App 是单设备语义，
+// 当前这条会话本身就是设备之一，用 RevokeByUserScope 会把用户自己一起踢下去，
+// 表现为「点了一下踢下线，结果自己也退出登录了」。
+func (s *PGIdentityStore) RevokeOthers(ctx context.Context, userID int64, scope model.SessionScope, keepID string) (int, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE sessions SET revoked_at = now()
+		 WHERE user_id = $1 AND scope = $2 AND revoked_at IS NULL
+		   AND ($3 = '' OR id <> $3)`,
+		userID, string(scope), keepID)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+// RevokeOne 实现 model.SessionStore：按 (userID, scope, sessionID) 吊销一条。
+//
+// 返回 0 同时覆盖两种情况：「这条会话不属于该用户」与「已经失效」。
+// 对调用方来说两者是同一个事实——没有可踢的东西，不必区分也**不应该**区分：
+// 区分会让「猜别人的会话 id」变成一种可探测的接口。
+func (s *PGIdentityStore) RevokeOne(ctx context.Context, userID int64, scope model.SessionScope, sessionID string) (int, error) {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE sessions SET revoked_at = now()
+		 WHERE id = $1 AND user_id = $2 AND scope = $3 AND revoked_at IS NULL`,
+		sessionID, userID, string(scope))
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
+}
