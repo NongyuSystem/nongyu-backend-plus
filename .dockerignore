@@ -1,0 +1,29 @@
+# 构建上下文收敛：运行镜像只需要 bin/server 一个文件。
+#
+# 不加这份文件时上下文是 320+ MB（bin/ 与 work/ 各 100MB），
+# 每次 build 都要把它们整包发给 Docker daemon，纯属浪费。
+
+# 除 bin/server 之外的 bin/ 内容
+bin/*
+!bin/server
+
+# 本地工作区与产物
+work/
+_artifacts/
+.wt/
+.idea/
+.git/
+.github/
+docs/
+testdata/
+tools/
+internal/
+cmd/
+scripts/
+migrations/
+
+# 杂项
+*.exe
+*.log
+.env
+.env.*
