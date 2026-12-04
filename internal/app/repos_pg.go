@@ -13,6 +13,7 @@ import (
 	releasestore "nongyu-backend-plus/internal/extras/release/store"
 	trackstore "nongyu-backend-plus/internal/extras/track/store"
 	messagestore "nongyu-backend-plus/internal/message/store"
+	sitesstore "nongyu-backend-plus/internal/school/sites/store"
 	skinstore "nongyu-backend-plus/internal/skin/store"
 )
 
@@ -43,6 +44,7 @@ func newPGRepoBundle(pool *pgxpool.Pool, now func() time.Time) (repoBundle, erro
 		Maps:          classroomstore.NewMapPGRepo(pool, now),
 		AMapKeys:      apikeystore.NewKeyPGRepo(pool),
 		About:         aboutstore.NewAboutPGRepo(pool),
+		Sites:         sitesstore.NewPGRepo(pool),
 		Mode:          storeModePostgres,
 	}, nil
 }

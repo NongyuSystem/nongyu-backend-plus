@@ -26,6 +26,8 @@ import (
 	releasestore "nongyu-backend-plus/internal/extras/release/store"
 	trackstore "nongyu-backend-plus/internal/extras/track/store"
 	messagestore "nongyu-backend-plus/internal/message/store"
+	"nongyu-backend-plus/internal/school/sites"
+	sitesstore "nongyu-backend-plus/internal/school/sites/store"
 	skinstore "nongyu-backend-plus/internal/skin/store"
 )
 
@@ -73,6 +75,8 @@ type repoBundle struct {
 	AMapKeys apikey.Repo
 	// About 是「关于农屿」四块内容（版本历史 / 荣誉 / 人员 / 协议条款）。
 	About about.Repo
+	// Sites 是校内网站清单（name/url + cookie 步骤）。
+	Sites sites.Repo
 	// Mode 供日志与 /status 报告「现在到底用的哪套」。
 	// 这个值必须如实反映实现，否则运维会误以为数据在库里。
 	Mode storeMode
@@ -96,6 +100,7 @@ func newRepoBundle(pool *pgxpool.Pool, now func() time.Time) (repoBundle, error)
 			Maps:          classroomstore.NewMapMemoryRepo(now),
 			AMapKeys:      apikeystore.NewKeyMemoryRepo(),
 			About:         aboutstore.NewAboutMemoryRepo(),
+			Sites:         sitesstore.NewMemoryRepo(),
 			Mode:          storeModeMemory,
 		}, nil
 	}

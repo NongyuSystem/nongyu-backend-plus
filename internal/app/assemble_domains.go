@@ -38,6 +38,7 @@ import (
 	"nongyu-backend-plus/internal/school/jiaowu"
 	"nongyu-backend-plus/internal/school/presence"
 	"nongyu-backend-plus/internal/school/secondclass"
+	"nongyu-backend-plus/internal/school/sites"
 	"nongyu-backend-plus/internal/server"
 	"nongyu-backend-plus/internal/skin"
 
@@ -385,6 +386,14 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	})
 	logger.Info("关于域已装配：App 侧 4 条只读（历史/荣誉/人员/协议）")
 
+	// ── 校内网站清单域 ────────────────────────────────────────────
+	//
+	// GET /school/sites 返回纯站点清单（客户端只认 data）；cookie 与 WebVPN
+	// 通过独立端点按需取，不混进清单。全部需要会话 + 全局 NY1 签名。
+	sitesSvc := sites.New(sites.Options{Repo: repos.Sites})
+	sites.RegisterSession(engine, sitesSvc)
+	logger.Info("校内网站域已装配：App 侧 3 条只读（清单/cookie 指引/WebVPN 判定）")
+
 	// 用户行为埋点（map #43 / Spec 六类常见功能）。
 	//
 	// 三条硬约束都在业务侧兜住：信封统一、脱敏三步顺序、缓冲满不返 503。
@@ -552,6 +561,8 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		// 与发布域同一套 admin 会话 + role 门槛：这些内容会直接出现在
 		// 「关于」页对全体用户展示，改错一行就是公开的信息错误。
 		about.RegisterAdmin(adminGroup, aboutSvc)
+		// 校内网站清单：管理端 CRUD（会直接出现在客户端「校内网站」页）。
+		sites.RegisterAdmin(adminGroup, sitesSvc)
 		// 按学号读画像：与 /admin/* 同一套门槛（admin 会话 + role>=1）。
 		if id.userSvc != nil {
 			identityuser.RegisterAdmin(adminGroup, id.userSvc, id.store)
