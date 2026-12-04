@@ -162,13 +162,13 @@ _Avoid_: 隐私声明、用户须知、同意书
 一条可由客户端直接展示的校内站点条目，只有 `id / name / url / description`。清单接口 `GET /school/sites` 固定返回 `{"data":[...]}`，只返回启用的站点。
 _Avoid_: URL 白名单（那是 school 域的出站安全机制）、教务（那是一个具体站点）、站点清单 UI
 
-**Cookie 指引（Cookie Steps）**:
-某站点「如何拿到 cookie」的**步骤说明**（标题/可选 URL/备注），经 `GET /school/sites/:id/cookies` 单独下发。只含步骤，**绝不含 cookie 值或票据值**——能读出的活凭证等于可冒用。罐名就是站点 `id`，不单独存。
-_Avoid_: cookie 罐值、网关票、WebVPN 票（那是 jiaowu 域保管的东西）
+**Cookie 请求链路（Steps）**:
+库里为每个站点存的**可执行的 HTTP 请求序列**，每项 `{method,url,headers,body,cookieFrom}`。`GET /school/sites/:id/cookies` 会按序跑一遍这条链路、收集 Set-Cookie、以密文缓存后下发实际 cookie；客户端对这个过程**无感**。库里只存「怎么拿」，**绝不存 cookie 值**——凭证只进缓存不落库。
+_Avoid_: cookie 罐值、网关票、WebVPN 票（那是 jiaowu 域保管的东西）、文字说明（早期方案下发步骤给客户端，已废弃）
 
-**WebVPN 判定**:
-某站点在当前网络位置下是否需要走 WebVPN，经 `GET /school/sites/:id/webvpn` 下发。判定只看请求头 `X-Nongyu-Campus-Network`（校内网直连 / 校外走网关，缺失回落校外），与 jiaowu 域同一口径；**不改写 URL**，客户端据判定自行决定加载方式。
-_Avoid_: WebVPN 编码地址（由 school.Encode 另算）、网关票
+**网络位置判定**:
+`X-Nongyu-Campus-Network` 请求头决定当前是校内网直连（`direct/campus/1/true`）还是校外走网关（`vpn/0/false`，缺失回落校外），与 jiaowu 域同一口径。它进 cookie 缓存键（同站不同网络位置的 cookie 不共用），客户端无需单独查询。
+_Avoid_: WebVPN 编码地址（由 school.Encode 另算）、独立的 WebVPN 判定端点（已废弃）
 
 ### 范围与过程（六功能 effort）
 **管理台（B 端管理）**:

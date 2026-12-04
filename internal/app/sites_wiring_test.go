@@ -14,7 +14,6 @@ func TestSitesRoutes_RequireAuth(t *testing.T) {
 	for _, p := range []string{
 		"/school/sites",
 		"/school/sites/1/cookies",
-		"/school/sites/1/webvpn",
 	} {
 		w := serveGet(a.Handler(), p)
 		if w.Code != http.StatusUnauthorized {

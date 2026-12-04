@@ -1,17 +1,16 @@
 -- 0015_school_sites.sql：校内网站清单（sites 业务域）。
 --
 -- 两张表：
---   school_sites       —— 站点主表（id 即客户端用的 cookie 罐 id）
---   school_site_steps  —— 每个站点「如何拿 cookie」的步骤
+--   school_sites  —— 站点主表（id 即客户端用的站点 id）
+--   school_site_steps —— 每个站点的请求链路（JSONB 数组）
 --
--- 三个刻意的取舍，改表前先读 internal/school/sites/contract.go 的包注释：
---   1. **不存 cookie 值、不存 cookie 罐名**：罐名就是 id，值是可冒用的活凭证，
---      任何情况下都不落库、不下发；本表只存「去哪拿、怎么拿」的步骤。
---   2. **URL 必须是校内 https 域名**：写入口用应用层的 ValidateSiteURL 校验，
---      DB 不加 CHECK（正则放在 SQL 里会与应用层判定分叉）；这张表不能被当成
---      开放代理的地址源。
---   3. **步骤跟随站点整体替换**：SetSteps 先删后插，没有独立的步骤 id 对外暴露，
---      客户端只拿到有序的步骤数组。
+-- 取舍：
+--   1. **不存 cookie 值**：cookie 由后端按请求链路现取、缓存（Redis，密文），
+--      不落库；库里只存「怎么拿」的步骤；
+--   2. **steps 用 JSONB 整体存**：一步是 {method,url,headers,body,cookieFrom}，
+--      整体读写比一列一步简单，且改链路结构不需改表；
+--   3. **URL 限定校内 https**：写入口用应用层 ValidateSiteURL 校验，
+--      防止这个接口变成开放代理的地址源。
 
 BEGIN;
 
@@ -30,15 +29,10 @@ CREATE INDEX IF NOT EXISTS school_sites_order_idx
     ON school_sites (enabled, sort_order ASC, id ASC);
 
 CREATE TABLE IF NOT EXISTS school_site_steps (
-    id         BIGSERIAL PRIMARY KEY,
-    site_id    BIGINT      NOT NULL REFERENCES school_sites (id) ON DELETE CASCADE,
-    step_index INTEGER     NOT NULL,
-    title      TEXT        NOT NULL,
-    url        TEXT        NOT NULL DEFAULT '',
-    note       TEXT        NOT NULL DEFAULT ''
+    site_id    BIGINT PRIMARY KEY REFERENCES school_sites (id) ON DELETE CASCADE,
+    -- steps 是一个 JSON 数组，每项 {method,url,headers,body,cookieFrom}
+    steps      JSONB       NOT NULL DEFAULT '[]'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-
-CREATE INDEX IF NOT EXISTS school_site_steps_order_idx
-    ON school_site_steps (site_id, step_index ASC);
 
 COMMIT;

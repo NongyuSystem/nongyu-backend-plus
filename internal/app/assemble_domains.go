@@ -390,9 +390,17 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	//
 	// GET /school/sites 返回纯站点清单（客户端只认 data）；cookie 与 WebVPN
 	// 通过独立端点按需取，不混进清单。全部需要会话 + 全局 NY1 签名。
-	sitesSvc := sites.New(sites.Options{Repo: repos.Sites})
+	sitesOpts := sites.Options{
+		Repo:    repos.Sites,
+		Fetcher: sites.NewCookieFetcher(infra.doer),
+		Cipher:  infra.cipher,
+	}
+	if infra.cache != nil {
+		sitesOpts.Cache = infra.cache
+	}
+	sitesSvc := sites.New(sitesOpts)
 	sites.RegisterSession(engine, sitesSvc)
-	logger.Info("校内网站域已装配：App 侧 3 条只读（清单/cookie 指引/WebVPN 判定）")
+	logger.Info("校内网站域已装配：App 侧 2 条只读（清单/按请求链路取 cookie 并缓存）")
 
 	// 用户行为埋点（map #43 / Spec 六类常见功能）。
 	//

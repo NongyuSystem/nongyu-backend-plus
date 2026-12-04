@@ -8,13 +8,16 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"nongyu-backend-plus/internal/apperr"
+	"nongyu-backend-plus/internal/server"
 )
 
-// RegisterSession 挂载 App 侧只读路由（需会话 + 全局 NY1 签名）。
+// RegisterSession 挂载 App 侧两个只读路由（需会话 + 全局 NY1 签名）：
+//
+//	GET /school/sites              站点列表（客户端只认 data）
+//	GET /school/sites/:id/cookies  按请求链路拿 cookie（后端跑链路 + 缓存）
 func RegisterSession(r gin.IRouter, svc *Service) {
 	r.GET(BasePath, listHandler(svc))
 	r.GET(BasePath+"/:id/cookies", cookiesHandler(svc))
-	r.GET(BasePath+"/:id/webvpn", webvpnHandler(svc))
 }
 
 // RegisterAdmin 挂载管理端 CRUD（由装配层套 adminGroup）。
@@ -50,7 +53,6 @@ func parseSiteID(c *gin.Context) (int64, bool) {
 	return id, true
 }
 
-// writeRepoErr 把仓储的 ErrNotFound 映射成 404。
 func writeRepoErr(c *gin.Context, err error) {
 	if errors.Is(err, ErrNotFound) {
 		apperr.WriteGin(c, apperr.Errorf(apperr.CodeNotFound, "站点不存在"))
@@ -65,43 +67,29 @@ func cookiesHandler(svc *Service) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		guide, err := svc.CookieGuide(c.Request.Context(), id)
+		userID, _ := server.CurrentUserID(c)
+		resp, err := svc.Cookies(c.Request.Context(), strconv.FormatInt(userID, 10), id, c.GetHeader(HeaderCampusNetwork))
 		if err != nil {
 			writeRepoErr(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, guide)
-	}
-}
-
-func webvpnHandler(svc *Service) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		id, ok := parseSiteID(c)
-		if !ok {
-			return
-		}
-		st, err := svc.WebVPN(c.Request.Context(), id, c.GetHeader(HeaderCampusNetwork))
-		if err != nil {
-			writeRepoErr(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, st)
+		c.JSON(http.StatusOK, resp)
 	}
 }
 
 // ── 管理端 ────────────────────────────────────────────────────
 
 type siteRequest struct {
-	Name        string       `json:"name"`
-	URL         string       `json:"url"`
-	Description string       `json:"description"`
-	SortOrder   int          `json:"sortOrder"`
-	Enabled     bool         `json:"enabled"`
-	Steps       []CookieStep `json:"steps"`
+	Name        string `json:"name"`
+	URL         string `json:"url"`
+	Description string `json:"description"`
+	SortOrder   int    `json:"sortOrder"`
+	Enabled     bool   `json:"enabled"`
+	Steps       []Step `json:"steps"`
 }
 
-func (r siteRequest) input() CreateInput {
-	return CreateInput{
+func (r siteRequest) input() SaveInput {
+	return SaveInput{
 		Name: r.Name, URL: r.URL, Description: r.Description,
 		SortOrder: r.SortOrder, Enabled: r.Enabled, Steps: r.Steps,
 	}

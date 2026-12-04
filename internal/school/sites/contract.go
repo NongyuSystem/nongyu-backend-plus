@@ -1,22 +1,22 @@
 // Package sites 是「校内网站清单」业务域。
 //
-// 它回答客户端「关于学校网站」的三件事：
+// 它回答客户端「关于学校网站」的两件事：
 //   - 有哪些校内网站（GET /school/sites，客户端据此直接展示清单）；
-//   - 某个网站需要带哪些 cookie（GET /school/sites/:id/cookies）；
-//   - 当前网络位置下，某个网站是否需要走 WebVPN（GET /school/sites/:id/webvpn）。
+//   - 某个网站要带哪些 cookie（GET /school/sites/:id/cookies，后端按库里存的
+//     请求链路跑一遍拿 cookie 并缓存，客户端无感）。
 //
 // 为什么单独成域而不是塞进 jiaowu：jiaowu 只回答「教务那一个站怎么取数」，
-// 这里是一张**可运营的站点目录**（十几个站、可增删），两者的数据形状、
-// 写入方、生命周期都不同。混在一起会让 jiaowu 的取数配方被一堆纯展示字段污染。
+// 这里是一张**可运营的站点目录**（十几个站、每站一条可配置的请求链路），
+// 两者的数据形状、写入方、生命周期都不同。
 //
 // 三条不变的边界（改前先读）：
-//  1. **清单是纯站点数据**：只有 id / name / url / description；
-//     cookie 与 WebVPN 通过独立端点按需取，不混进清单；
-//  2. **只下发说明与名称，绝不下发活凭证**：cookie 端点给的是「去哪里、
-//     怎么拿」的指引与 cookie 名，不是 cookie 值；能读出的活凭证等于可冒用；
-//  3. **URL 必须是校内域名**：https + *.sicau.edu.cn，避免这个接口变成开放代理的地址源。
+//  1. **清单是纯站点数据**：只有 id / name / url / description；cookie 走独立端点；
+//  2. **cookie 值不入库、不进代码**：只缓存（Redis，密文），库里存的是「怎么拿」
+//     的请求链路（步骤），不是凭证本身；
+//  3. **所有出站请求必须过 HTTPDoer 闸口**：目标必须是校内 https 域名，
+//     不能把这个接口变成开放代理。
 //
-// 本文件只放纯类型与纯判定，不碰 HTTP / SQL，便于纯单测覆盖。
+// 本文件只放纯类型与纯判定，不碰 HTTP / SQL。
 package sites
 
 import (
@@ -37,8 +37,15 @@ const (
 	// direct/campus/1/true 表示校内直连；vpn/0/false 或缺失表示校外。
 	HeaderCampusNetwork = "X-Nongyu-Campus-Network"
 
-	// MaxCookieSteps 是单个站点允许配置的最多获取步骤。
-	MaxCookieSteps = 20
+	// MaxSteps 是单个站点允许配置的最多请求步骤。
+	MaxSteps = 20
+
+	// CookieCacheTTL 是拿到的 cookie 的默认缓存窗口。
+	//
+	// 取一个保守值：教务会话 cookie 是会话级的，学校未公布空闲超时；
+	// 缓存太久会拿到死 cookie，太短则每次都跑链路。缓存命中失败时客户端
+	// 拿到的旧 cookie 会被学校侧拒绝，不会造成越权，只是多一次无效加载。
+	CookieCacheTTL = 30 * 60 // 秒
 )
 
 // Site 是一条校内网站记录。
@@ -51,14 +58,20 @@ type Site struct {
 	Enabled     bool
 }
 
-// CookieStep 是「如何拿到某站点 cookie」的一步指引。
+// Step 是请求链路中的一步：后端按序执行，收集每步的 Set-Cookie。
 //
-// 注意这里没有 cookie 值：只有「去哪个 URL、做什么」。真正拿 cookie 是客户端
-// 在自己的 WebView 里完成的事，后端不下发、也不代理活凭证。
-type CookieStep struct {
-	Title string `json:"title"`
-	URL   string `json:"url,omitempty"`
-	Note  string `json:"note,omitempty"`
+// 字段语义：
+//   - Method：GET / POST，空值按 GET；
+//   - URL：本步请求地址，必须是校内 https；
+//   - Headers：额外请求头（如 Content-Type）；
+//   - Body：请求体（POST 用）；
+//   - CookieFrom：从上一步响应里要提取并带入本步的 cookie 名（为空表示不带）。
+type Step struct {
+	Method     string            `json:"method"`
+	URL        string            `json:"url"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	Body       string            `json:"body,omitempty"`
+	CookieFrom string            `json:"cookieFrom,omitempty"`
 }
 
 // SiteView 是 App 侧清单里的一站（客户端 SchoolSiteCatalog 按 name/url 解析）。
@@ -69,17 +82,21 @@ type SiteView struct {
 	Description string `json:"description,omitempty"`
 }
 
-// WebVPNStatus 是某站点在当前网络位置下是否需要 WebVPN。
-type WebVPNStatus struct {
-	SiteID     int64  `json:"siteId"`
-	NeedWebVPN bool   `json:"needWebVpn"`
-	Mode       string `json:"mode"` // direct / vpn，与 jiaowu.AccessMode 取值一致
+// IssuedCookie 是下发给客户端的一枚 cookie。
+type IssuedCookie struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
-// CookieGuide 是某站点的 cookie 获取指引，不含任何凭证值。
-type CookieGuide struct {
-	SiteID int64        `json:"siteId"`
-	Steps  []CookieStep `json:"steps"`
+// CookieResponse 是 cookie 端点的响应。
+//
+// Available=false 表示该站点没有配置请求链路（或链路跑不起来）：客户端应
+// 直接用无 cookie 方式加载网页，而不是把这个当成错误。
+type CookieResponse struct {
+	SiteID    int64          `json:"siteId"`
+	Mode      string         `json:"mode"` // direct / vpn
+	Available bool           `json:"available"`
+	Cookies   []IssuedCookie `json:"cookies"`
 }
 
 // ValidateName 校验网站名：非空、不超长。
@@ -95,10 +112,6 @@ func ValidateName(name string) error {
 }
 
 // ValidateSiteURL 校验站点地址：必须是 https，且 host 是 *.sicau.edu.cn。
-//
-// 复用校内域名的既有口径（cas.SiteProfiles 的 8 个站都在此后缀下）。
-// 刻意不白名单到具体 host 列表：运营要加一个新校内站（如新建的学院站）
-// 不该要求一次发版；后缀约束已足够挡住「把清单当开放代理地址源」。
 func ValidateSiteURL(raw string) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -118,29 +131,24 @@ func ValidateSiteURL(raw string) error {
 	return nil
 }
 
-// ValidateCookieSteps 校验步骤列表：条数上限、标题非空、可选 url 仍是校内 https。
-func ValidateCookieSteps(steps []CookieStep) error {
-	if len(steps) > MaxCookieSteps {
-		return apperr.Errorf(apperr.CodeValidationFailed, "cookie 步骤不能超过 %d 条", MaxCookieSteps)
+// ValidateSteps 校验请求链路：条数、方法与 url。
+func ValidateSteps(steps []Step) error {
+	if len(steps) > MaxSteps {
+		return apperr.Errorf(apperr.CodeValidationFailed, "请求步骤不能超过 %d 条", MaxSteps)
 	}
 	for i, s := range steps {
-		if strings.TrimSpace(s.Title) == "" {
-			return apperr.Errorf(apperr.CodeValidationFailed, "第 %d 步的 title 不能为空", i+1)
+		if s.Method != "" && s.Method != httpMethodGet && s.Method != httpMethodPost {
+			return apperr.Errorf(apperr.CodeValidationFailed, "第 %d 步的 method 只能是 GET/POST", i+1)
 		}
-		if strings.TrimSpace(s.URL) != "" {
-			if err := ValidateSiteURL(s.URL); err != nil {
-				return apperr.Errorf(apperr.CodeValidationFailed, "第 %d 步的 url 不合法：%v", i+1, err)
-			}
+		if err := ValidateSiteURL(s.URL); err != nil {
+			return apperr.Errorf(apperr.CodeValidationFailed, "第 %d 步的 url 不合法：%v", i+1, err)
 		}
 	}
 	return nil
 }
 
 // AccessModeOf 把网络位置头翻译成 direct / vpn。
-//
-// 与 jiaowu.AccessModeFromHeader 取值完全一致：能识别就用它，否则回落 vpn。
-// 逻辑在本域复制一份而不是 import jiaowu：业务域之间不互相 import，
-// 且这段判定只有 6 个字面量，复制比建立跨域依赖更划算。
+// 与 jiaowu.AccessModeFromHeader 取值一致：能识别就用它，否则回落 vpn。
 func AccessModeOf(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "direct", "campus", "intranet", "1", "true":
@@ -148,6 +156,11 @@ func AccessModeOf(raw string) string {
 	case "vpn", "webvpn", "0", "false":
 		return "vpn"
 	default:
-		return "vpn" // 回落校外：离校后必须经网关是常见情形
+		return "vpn"
 	}
 }
+
+const (
+	httpMethodGet  = "GET"
+	httpMethodPost = "POST"
+)

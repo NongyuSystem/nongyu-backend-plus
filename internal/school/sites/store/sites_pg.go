@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -101,45 +102,37 @@ func (r *PGRepo) Delete(ctx context.Context, id int64) error {
 	return nil
 }
 
-func (r *PGRepo) GetSteps(ctx context.Context, siteID int64) ([]sites.CookieStep, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT title, url, note FROM school_site_steps
-		 WHERE site_id=$1 ORDER BY step_index ASC`, siteID)
+func (r *PGRepo) GetSteps(ctx context.Context, siteID int64) ([]sites.Step, error) {
+	var raw []byte
+	err := r.pool.QueryRow(ctx, `SELECT steps FROM school_site_steps WHERE site_id=$1`, siteID).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return []sites.Step{}, nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("sites: 查询步骤失败：%w", err)
+		return nil, fmt.Errorf("sites: 查询请求链路失败：%w", err)
 	}
-	defer rows.Close()
-	out := make([]sites.CookieStep, 0, 4)
-	for rows.Next() {
-		var st sites.CookieStep
-		if err := rows.Scan(&st.Title, &st.URL, &st.Note); err != nil {
-			return nil, err
-		}
-		out = append(out, st)
+	var out []sites.Step
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("sites: 解析请求链路失败：%w", err)
 	}
-	return out, rows.Err()
+	if out == nil {
+		out = []sites.Step{}
+	}
+	return out, nil
 }
 
-func (r *PGRepo) SetSteps(ctx context.Context, siteID int64, steps []sites.CookieStep) error {
-	tx, err := r.pool.Begin(ctx)
+func (r *PGRepo) SetSteps(ctx context.Context, siteID int64, steps []sites.Step) error {
+	raw, err := json.Marshal(steps)
 	if err != nil {
-		return err
+		return fmt.Errorf("sites: 序列化请求链路失败：%w", err)
 	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `DELETE FROM school_site_steps WHERE site_id=$1`, siteID); err != nil {
-		return fmt.Errorf("sites: 清空步骤失败：%w", err)
-	}
-	for i, st := range steps {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO school_site_steps (site_id, step_index, title, url, note)
-			VALUES ($1,$2,$3,$4,$5)`,
-			siteID, i, st.Title, st.URL, st.Note,
-		); err != nil {
-			return fmt.Errorf("sites: 写入第 %d 步失败：%w", i+1, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("sites: 提交步骤失败：%w", err)
+	_, err = r.pool.Exec(ctx, `
+		INSERT INTO school_site_steps (site_id, steps, updated_at)
+		VALUES ($1,$2,now())
+		ON CONFLICT (site_id) DO UPDATE SET steps = EXCLUDED.steps, updated_at = now()`,
+		siteID, raw)
+	if err != nil {
+		return fmt.Errorf("sites: 写入请求链路失败：%w", err)
 	}
 	return nil
 }

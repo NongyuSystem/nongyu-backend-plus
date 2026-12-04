@@ -2,25 +2,45 @@ package sites
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+
+	"nongyu-backend-plus/internal/platform"
 )
+
+// Cache 是 cookie 缓存的最小接缝（避免绑死 RedisCache 具体实现）。
+type Cache interface {
+	GetOrLoad(ctx context.Context, key string, loader platform.Loader) ([]byte, error)
+}
 
 // Options 是构造 Service 的依赖。
 type Options struct {
-	Repo Repo
+	Repo    Repo
+	Fetcher *CookieFetcher
+	Cache   Cache           // 可为 nil：不缓存，每次现取
+	Cipher  platform.Cipher // 可为 nil：缓存明文（仅本地开发）
+	Clock   platform.Clock  // 可为 nil：用真实时钟算 TTL
 }
 
 // Service 是校内网站清单的业务逻辑，不感知 HTTP。
 type Service struct {
-	repo Repo
+	repo    Repo
+	fetcher *CookieFetcher
+	cache   Cache
+	cipher  platform.Cipher
+	clock   platform.Clock
 }
 
 func New(opts Options) *Service {
 	if opts.Repo == nil {
 		panic("sites: Options.Repo 必填")
 	}
-	return &Service{repo: opts.Repo}
+	clock := opts.Clock
+	if clock == nil {
+		clock = platform.NewRealClock()
+	}
+	return &Service{repo: opts.Repo, fetcher: opts.Fetcher, cache: opts.Cache, cipher: opts.Cipher, clock: clock}
 }
 
 // List 返回 App 侧站点清单（仅启用）。
@@ -31,78 +51,116 @@ func (s *Service) List(ctx context.Context) ([]SiteView, error) {
 	}
 	out := make([]SiteView, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, SiteView{
-			ID: r.ID, Name: r.Name, URL: r.URL, Description: r.Description,
-		})
+		out = append(out, SiteView{ID: r.ID, Name: r.Name, URL: r.URL, Description: r.Description})
 	}
 	return out, nil
 }
 
-// WebVPN 判定某站点在当前网络位置下是否需要 WebVPN。
+// Cookies 返回某站点的 cookie：缓存未命中则按库里的请求链路跑一遍，缓存结果。
 //
-// 判定完全由请求头决定，与站点自身无关：校内直连就不需要，校外（含未声明）
-// 就需要——这与 jiaowu 域「离校后必须经网关」的口径一致。
-func (s *Service) WebVPN(ctx context.Context, id int64, header string) (WebVPNStatus, error) {
+// 缓存键含 userID + siteID + mode：不同用户、不同网络位置拿到的 cookie 不同，
+// 绝不能共用（共用等于把 A 的教务会话给 B 用）。
+func (s *Service) Cookies(ctx context.Context, userID string, id int64, header string) (CookieResponse, error) {
+	// 确认站点存在（不存在返回 ErrNotFound），具体信息本端点用不到。
 	if _, err := s.repo.Get(ctx, id); err != nil {
 		if errors.Is(err, ErrNotFound) {
-			return WebVPNStatus{}, ErrNotFound
+			return CookieResponse{}, ErrNotFound
 		}
-		return WebVPNStatus{}, err
+		return CookieResponse{}, err
 	}
 	mode := AccessModeOf(header)
-	return WebVPNStatus{SiteID: id, NeedWebVPN: mode == "vpn", Mode: mode}, nil
-}
+	resp := CookieResponse{SiteID: id, Mode: mode, Cookies: []IssuedCookie{}}
 
-// CookieGuide 返回某站点的 cookie 获取指引（**只有步骤，没有任何 cookie 值**）。
-func (s *Service) CookieGuide(ctx context.Context, id int64) (CookieGuide, error) {
-	if _, err := s.repo.Get(ctx, id); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return CookieGuide{}, ErrNotFound
-		}
-		return CookieGuide{}, err
-	}
 	steps, err := s.repo.GetSteps(ctx, id)
 	if err != nil {
-		return CookieGuide{}, fmt.Errorf("sites: 读取 cookie 步骤失败：%w", err)
+		return CookieResponse{}, fmt.Errorf("sites: 读取请求链路失败：%w", err)
 	}
-	if steps == nil {
-		steps = []CookieStep{}
+	if len(steps) == 0 {
+		// 没有链路：正常态，客户端按无 cookie 方式加载。
+		return resp, nil
 	}
-	return CookieGuide{SiteID: id, Steps: steps}, nil
+	if s.fetcher == nil {
+		return resp, nil // 未配置出站能力：同样降级为空 cookies
+	}
+
+	load := func(ctx context.Context) ([]byte, bool, error) {
+		cookies, ferr := s.fetcher.Fetch(ctx, steps)
+		if ferr != nil {
+			return nil, false, ferr
+		}
+		payload, jerr := json.Marshal(cookies)
+		if jerr != nil {
+			return nil, false, jerr
+		}
+		if s.cipher != nil {
+			sealed, cerr := s.cipher.Seal(payload)
+			if cerr != nil {
+				return nil, false, cerr
+			}
+			payload = sealed
+		}
+		return payload, true, nil
+	}
+
+	var payload []byte
+	if s.cache != nil {
+		key := fmt.Sprintf("sites:cookies:%s:%d:%s", userID, id, mode)
+		payload, err = s.cache.GetOrLoad(ctx, key, load)
+	} else {
+		payload, _, err = load(ctx)
+	}
+	if err != nil {
+		return CookieResponse{}, err
+	}
+	if len(payload) == 0 {
+		return resp, nil
+	}
+	if s.cipher != nil {
+		opened, oerr := s.cipher.Open(payload)
+		if oerr != nil {
+			return CookieResponse{}, fmt.Errorf("sites: 解密封存的 cookie 失败：%w", oerr)
+		}
+		payload = opened
+	}
+	var cookies []IssuedCookie
+	if err := json.Unmarshal(payload, &cookies); err != nil {
+		return CookieResponse{}, fmt.Errorf("sites: 解析缓存的 cookie 失败：%w", err)
+	}
+	if cookies == nil {
+		cookies = []IssuedCookie{}
+	}
+	resp.Cookies = cookies
+	resp.Available = len(cookies) > 0
+	return resp, nil
 }
 
-// ── 管理端写入（含校验）──────────────────────────────────────
+// ── 管理端写入 ───────────────────────────────────────────────
 
-// CreateInput 是新增站点的入参。
-type CreateInput struct {
+// SaveInput 是新增/更新站点的入参。
+type SaveInput struct {
 	Name        string
 	URL         string
 	Description string
 	SortOrder   int
 	Enabled     bool
-	Steps       []CookieStep
+	Steps       []Step
 }
 
-// validateSite 校验站点的公共字段（写入与更新共用，避免两处口径漂移）。
-func validateSite(name, rawURL string, steps []CookieStep) error {
+func validateSite(name, rawURL string, steps []Step) error {
 	if err := ValidateName(name); err != nil {
 		return err
 	}
 	if err := ValidateSiteURL(rawURL); err != nil {
 		return err
 	}
-	return ValidateCookieSteps(steps)
+	return ValidateSteps(steps)
 }
 
-// Create 新增站点并写入步骤。
-func (s *Service) Create(ctx context.Context, in CreateInput) (*Site, error) {
+func (s *Service) Create(ctx context.Context, in SaveInput) (*Site, error) {
 	if err := validateSite(in.Name, in.URL, in.Steps); err != nil {
 		return nil, err
 	}
-	site := &Site{
-		Name: in.Name, URL: in.URL, Description: in.Description,
-		SortOrder: in.SortOrder, Enabled: in.Enabled,
-	}
+	site := &Site{Name: in.Name, URL: in.URL, Description: in.Description, SortOrder: in.SortOrder, Enabled: in.Enabled}
 	if err := s.repo.Create(ctx, site); err != nil {
 		return nil, err
 	}
@@ -112,8 +170,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Site, error) {
 	return site, nil
 }
 
-// Update 更新站点；不在的字段按零值处理（管理端整段提交）。
-func (s *Service) Update(ctx context.Context, id int64, in CreateInput) (*Site, error) {
+func (s *Service) Update(ctx context.Context, id int64, in SaveInput) (*Site, error) {
 	if err := validateSite(in.Name, in.URL, in.Steps); err != nil {
 		return nil, err
 	}
@@ -135,12 +192,6 @@ func (s *Service) Update(ctx context.Context, id int64, in CreateInput) (*Site, 
 	return &cur, nil
 }
 
-// Delete 删除站点。
-func (s *Service) Delete(ctx context.Context, id int64) error {
-	return s.repo.Delete(ctx, id)
-}
+func (s *Service) Delete(ctx context.Context, id int64) error { return s.repo.Delete(ctx, id) }
 
-// AdminList 返回全部站点（含停用）。
-func (s *Service) AdminList(ctx context.Context) ([]Site, error) {
-	return s.repo.All(ctx)
-}
+func (s *Service) AdminList(ctx context.Context) ([]Site, error) { return s.repo.All(ctx) }

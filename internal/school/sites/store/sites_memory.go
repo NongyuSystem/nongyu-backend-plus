@@ -12,12 +12,12 @@ import (
 type MemoryRepo struct {
 	mu    sync.Mutex
 	rows  map[int64]sites.Site
-	steps map[int64][]sites.CookieStep
+	steps map[int64][]sites.Step
 	seq   int64
 }
 
 func NewMemoryRepo() *MemoryRepo {
-	return &MemoryRepo{rows: map[int64]sites.Site{}, steps: map[int64][]sites.CookieStep{}}
+	return &MemoryRepo{rows: map[int64]sites.Site{}, steps: map[int64][]sites.Step{}}
 }
 
 func (r *MemoryRepo) nextID() int64 { r.seq++; return r.seq }
@@ -90,19 +90,19 @@ func (r *MemoryRepo) Delete(_ context.Context, id int64) error {
 	return nil
 }
 
-func (r *MemoryRepo) GetSteps(_ context.Context, id int64) ([]sites.CookieStep, error) {
+func (r *MemoryRepo) GetSteps(_ context.Context, id int64) ([]sites.Step, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	rows := r.steps[id]
-	out := make([]sites.CookieStep, len(rows))
+	out := make([]sites.Step, len(rows))
 	copy(out, rows)
 	return out, nil
 }
 
-func (r *MemoryRepo) SetSteps(_ context.Context, id int64, steps []sites.CookieStep) error {
+func (r *MemoryRepo) SetSteps(_ context.Context, id int64, steps []sites.Step) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	cp := make([]sites.CookieStep, len(steps))
+	cp := make([]sites.Step, len(steps))
 	copy(cp, steps)
 	r.steps[id] = cp
 	return nil
