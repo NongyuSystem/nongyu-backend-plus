@@ -1,0 +1,2 @@
+FROM nongyu-backend:771e1f8
+COPY bin/server /app/server
