@@ -19,6 +19,7 @@ import (
 	"nongyu-backend-plus/internal/app/bridge"
 	"nongyu-backend-plus/internal/app/httpserver"
 	jiaowustore "nongyu-backend-plus/internal/school/jiaowu/store"
+	"strings"
 	"time"
 
 	"nongyu-backend-plus/internal/app/notify"
@@ -33,6 +34,7 @@ import (
 	identityflow "nongyu-backend-plus/internal/identity/flow"
 	identityuser "nongyu-backend-plus/internal/identity/user"
 	"nongyu-backend-plus/internal/message"
+	"nongyu-backend-plus/internal/ops"
 	"nongyu-backend-plus/internal/platform"
 	"nongyu-backend-plus/internal/platform/mail"
 	"nongyu-backend-plus/internal/school/jiaowu"
@@ -575,6 +577,67 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		if id.userSvc != nil {
 			identityuser.RegisterAdmin(adminGroup, id.userSvc, id.store)
 		}
+
+		// ── 管理端用户管理 ────────────────────────────────────────
+		//
+		// 列表 / 改角色 / 启停。这是「管理用户」本身的能力，
+		// 与上面「按学号读画像」分开注册：那个是只读查看，这里是会改权限与状态的写操作。
+		//
+		// 提权上限（只有 superuser 能授予 admin）由 user.UserAdminService 内部判定，
+		// 这里只负责把「当前操作者」从会话上下文取出来传进去——绝不从请求体取，
+		// 否则任何 admin 都能冒充 superuser。
+		if id.userSvc != nil {
+			userAdminSvc := identityuser.NewUserAdminService(id.store, id.store, id.store)
+			identityuser.RegisterUserAdmin(adminGroup, userAdminSvc)
+			logger.Info("管理端用户管理已装配：4 条（列表/详情/改角色/启停）")
+		}
+
+		// ── 运维只读端点 ──────────────────────────────────────────
+		//
+		// 审计流水查询与分组统计。审计写是旁路（异步批量），读走同一个池、
+		// 不过缓冲——看到的是「已落库的部分」，这是刻意的：查询绝不能因等写而阻塞。
+		auditQuerier := ops.AuditQuerier{}
+		if pgAudit != nil {
+			auditQuerier.Query = func(ctx context.Context, q mail.AuditQuery) ([]mail.AuditRecord, error) {
+				return mail.QueryAudit(ctx, pgAudit.Pool(), q)
+			}
+			auditQuerier.Stats = func(ctx context.Context, since time.Time) ([]mail.AuditStat, error) {
+				return mail.QueryAuditStats(ctx, pgAudit.Pool(), since)
+			}
+		}
+		ops.Register(adminGroup, auditQuerier)
+
+		// 配置查看（已脱敏）。只读是刻意的：本仓配置全部来自环境变量，
+		// 改任何一项都要重启进程，在线写配置只会制造「看起来改了其实没改」的故障。
+		// 运维要改配置请改 .env 后重建容器。
+		ops.RegisterConfig(adminGroup, func() ops.ConfigView {
+			return ops.ConfigView{
+				AppEnv:             cfg.AppEnv,
+				Addr:               cfg.Addr,
+				AuthEnabled:        cfg.AuthKey != "",
+				AppSignEnabled:     len(cfg.AppSigningKeys) > 0,
+				TicketKeySet:       cfg.TicketKey != "",
+				TicketKeyLen:       len(cfg.TicketKey),
+				HTTPEnforce:        cfg.HTTPEnforce,
+				OutboundDoer:       infra.outboundDoer,
+				HTTPAllowlist:      cfg.HTTPAllowlist,
+				HTTPTimeoutSec:     cfg.HTTPTimeoutSec,
+				AccelEnabled:       cfg.AccelEnabled,
+				DatabaseConfigured: cfg.DatabaseURL != "",
+				RedisConfigured:    cfg.RedisAddr != "",
+				RedisAddr:          cfg.RedisAddr,
+				RedisDBNum:         cfg.RedisDB,
+				MinIOConfigured:    cfg.MinIOEndpoint != "",
+				MinIOEndpoint:      cfg.MinIOEndpoint,
+				MinIOBucket:        cfg.MinIOBucket,
+				StoreMode:          string(repos.Mode),
+				SMTPSet:            cfg.SMTPHost != "",
+				RateLimitPerMinute: cfg.RateLimitPerMinute,
+				ShutdownTimeoutSec: cfg.ShutdownTimeoutSec,
+				TrustedProxyCount:  countTrustedProxies(cfg.TrustedProxies),
+			}
+		})
+		logger.Info("运维端点已装配：审计 2 条 + 配置查看 1 条")
 	} else {
 		logger.Warn("管理端端点未挂载：需要身份域（DATABASE_URL）与 AuthKey 才能校验 admin 会话")
 	}
@@ -620,4 +683,18 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	}, objectStoreKind))
 
 	return d, nil
+}
+
+// countTrustedProxies 统计可信代理条目数（只报数量，不报具体地址）。
+//
+// 为什么只报数量：具体代理地址属于网络拓扑信息，管理台泄露它会告诉攻击者
+// 「从哪伪造 X-Forwarded-For 才被采信」。数量足够判断「有没有配」。
+func countTrustedProxies(raw string) int {
+	n := 0
+	for _, part := range strings.Split(raw, ",") {
+		if strings.TrimSpace(part) != "" {
+			n++
+		}
+	}
+	return n
 }

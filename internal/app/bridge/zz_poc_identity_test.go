@@ -71,6 +71,7 @@ func (r *zzIdUsers) ByID(_ context.Context, id int64) (platform.User, error) {
 	return platform.User{}, platform.ErrNotFound
 }
 func (r *zzIdUsers) SetStatus(context.Context, int64, platform.UserStatus) error { return nil }
+func (r *zzIdUsers) SetRole(context.Context, int64, platform.Role) error         { return nil }
 func (r *zzIdUsers) TouchLogin(context.Context, int64, string, string) error     { return nil }
 
 // zzIdProfiles 实现 platform.ProfileRepo。

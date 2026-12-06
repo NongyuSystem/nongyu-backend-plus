@@ -166,10 +166,50 @@ type UserRepo interface {
 	ByID(ctx context.Context, id int64) (User, error)
 	// SetStatus 改用户状态。
 	SetStatus(ctx context.Context, id int64, status UserStatus) error
+	// SetRole 改用户角色。
+	//
+	// 提升到 admin / superuser 是**提权动作**，调用方必须自己做门槛判断
+	// （本接口不做权限判定，它只回答「怎么落库」）。
+	SetRole(ctx context.Context, id int64, role Role) error
 	// TouchLogin 记录一次成功登录的审计三元组（IP / 设备 / 时间）。
 	//
 	// 只在**登录成功**时调用一次，不要在每个请求里写（避免写放大）。
 	TouchLogin(ctx context.Context, id int64, ip, device string) error
+}
+
+// UserListFilter 是管理端用户列表的筛选条件。
+//
+// 所有字段都是可选的：零值表示不筛。
+type UserListFilter struct {
+	// Keyword 模糊匹配学号。
+	Keyword string
+	// Role 精确匹配角色；nil 表示不筛。
+	Role *Role
+	// Status 精确匹配状态；nil 表示不筛。
+	Status *UserStatus
+	// AfterID 是游标：只返回 id > AfterID 的记录（按 id 升序）。
+	//
+	// 用 id 游标而不是 OFFSET：用户表只增不减，OFFSET 在深分页时会扫掉
+	// 前面所有行；id 游标是索引直达，且不会因为并发插入而漏记录。
+	AfterID int64
+	// Limit 是本页最大条数（由调用方夹到合理区间）。
+	Limit int
+}
+
+// UserListItem 是管理端列表的一行（用户 + 最小画像字段）。
+type UserListItem struct {
+	User
+	// Name 来自画像；画像不存在时为空串。
+	Name string
+}
+
+// UserAdminRepo 是管理端专有的用户读/写能力。
+//
+// 与 UserRepo 分开：UserRepo 是所有业务域都依赖的最小集合，
+// 把 List / 提权塞进去会让每个只读用户画像的域都被迫实现它们。
+type UserAdminRepo interface {
+	// ListUsers 按筛选条件返回一页用户。
+	ListUsers(ctx context.Context, f UserListFilter) ([]UserListItem, error)
 }
 
 // ProfileRepo 是画像的持久化能力。

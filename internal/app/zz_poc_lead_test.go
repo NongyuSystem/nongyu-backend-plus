@@ -58,6 +58,7 @@ func (r pocUserRepo) ByID(_ context.Context, id int64) (platform.User, error) {
 	return platform.User{}, platform.ErrNotFound
 }
 func (r pocUserRepo) SetStatus(context.Context, int64, platform.UserStatus) error { return nil }
+func (r pocUserRepo) SetRole(context.Context, int64, platform.Role) error         { return nil }
 func (r pocUserRepo) TouchLogin(context.Context, int64, string, string) error     { return nil }
 
 type pocProfileRepo struct{ profiles map[int64]platform.Profile }

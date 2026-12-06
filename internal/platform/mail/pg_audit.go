@@ -87,6 +87,13 @@ func NewPGAuditStore(opts AuditOptions) (*PGAuditStore, error) {
 // Ping 探测连通性（装配层启动期调用）。
 func (s *PGAuditStore) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
+// Pool 暴露底层连接池，供只读的审计查询复用。
+//
+// 为什么暴露而不是在 store 上加 Query 方法：查询是纯读、与异步写缓冲无关，
+// 放在 QueryAudit 那样的包级函数里更好测（直接拿 pool 就能跑，不必构造整个 store）。
+// 只给 pool，不给写入口——写仍然只能走 Append。
+func (s *PGAuditStore) Pool() *pgxpool.Pool { return s.pool }
+
 // Append 投递一条审计。永不阻塞：缓冲满则丢弃并计数。
 func (s *PGAuditStore) Append(_ context.Context, entry AuditEntry) error {
 	select {

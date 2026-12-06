@@ -52,6 +52,7 @@ func (r l2Users) ByID(_ context.Context, id int64) (platform.User, error) {
 	return platform.User{}, platform.ErrNotFound
 }
 func (r l2Users) SetStatus(context.Context, int64, platform.UserStatus) error { return nil }
+func (r l2Users) SetRole(context.Context, int64, platform.Role) error         { return nil }
 func (r l2Users) TouchLogin(context.Context, int64, string, string) error     { return nil }
 
 type l2Profiles struct{ p platform.Profile }

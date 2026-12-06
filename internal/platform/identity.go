@@ -26,6 +26,11 @@ type (
 	SessionStore       = model.SessionStore
 	StudentBrief       = model.StudentBrief
 	StudentBriefReader = model.StudentBriefReader
+
+	// 管理端专有的用户读写能力（列表）。
+	UserAdminRepo  = model.UserAdminRepo
+	UserListFilter = model.UserListFilter
+	UserListItem   = model.UserListItem
 )
 
 // ── 常量转发 ──

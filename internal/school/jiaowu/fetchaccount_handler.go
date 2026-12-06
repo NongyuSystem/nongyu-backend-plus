@@ -36,6 +36,36 @@ func RegisterFetchAccountAdmin(r gin.IRouter, store FetchAccountAdminStore, svc 
 }
 
 // fetchAccountInput 是新增/更新的请求体。明文凭据仅在入参出现。
+//
+// ## 字段语义（新建账号至少要给 TGT + VPNTicket 两个）
+//
+//   - TGT（必填）：`go-admin-tgt` 的值。用它向统一身份认证换 CAS service ticket，
+//     再回投教务的 caslogin.asp 建立会话。这是「谁是这台取数机」的唯一身份凭据。
+//
+//   - VPNTicket（必填）：`wengine_vpn_ticket`。校外形态下取教务页必须经 WebVPN
+//     编码地址，网关只认这张票。除非空外还要过 LooksLikeWebVPNTicket 形态检查
+//     （8..512 位可见 ASCII、不含空白与尖括号）——实测过「把 302 跳转页 HTML
+//     当票存下」这种坑，故入口就挡住。
+//
+//   - CookieHeader（可选）：整套 auth 域 cookie（形如
+//     `go-admin-tgt=...; laravel_session=...`）。
+//     **留空时后端自动拼成 `go-admin-tgt=<TGT>`**（见 store.sealCreds）。
+//     但续期场景需要完整 cookie：只给 tgt 时，部分路径会在换票环节失败
+//     （本仓实测过 cache_miss 全线 session=unavailable 的事故），
+//     因此**生产环境建议提供完整 cookieHeader**，只在无法取得时才省略。
+//
+//   - Label（可选）：仅用于管理端列表显示，不参与任何逻辑，无格式校验。
+//
+// ## 为什么不在这里做「三选一/互斥」校验
+//
+// 三者不是并列的替代关系，而是「身份 + 通路 + 通路细节」的叠加：
+// TGT 决定是谁，VPNTicket 决定走哪条网络通路，CookieHeader 是通路细节的补全。
+// 缺前两个里的任何一个，这条账号在任何形态下都用不了，所以入口就拒绝；
+// CookieHeader 缺失有确定的正确默认值（用 TGT 拼），所以允许省略。
+//
+// 注意：本校验与 store 层 sealCreds 的校验**必须保持一致**，两处都拒绝
+// 「缺 tgt 或缺 vpnTicket」的输入；改一处时另一处要同步改，
+// 否则会出现「handler 放过、落库时才 500」的错位。
 type fetchAccountInput struct {
 	Label        string `json:"label"`
 	TGT          string `json:"tgt"`

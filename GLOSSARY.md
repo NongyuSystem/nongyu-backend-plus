@@ -170,6 +170,24 @@ _Avoid_: cookie 罐值、网关票、WebVPN 票（那是 jiaowu 域保管的东�
 `X-Nongyu-Campus-Network` 请求头决定当前是校内网直连（`direct/campus/1/true`）还是校外走网关（`vpn/0/false`，缺失回落校外），与 jiaowu 域同一口径。它进 cookie 缓存键（同站不同网络位置的 cookie 不共用），客户端无需单独查询。
 _Avoid_: WebVPN 编码地址（由 school.Encode 另算）、独立的 WebVPN 判定端点（已废弃）
 
+### 管理端与运维（admin / ops effort）
+
+**管理端（B 端 / adminGroup）**:
+需要 admin 会话（`ScopeAdmin`）+ 角色 ≥ 管理员的一组端点，统一前缀 `/admin/*`（个别历史端点例外）。与 App 侧用户端点的区别是**身份来源**：管理端只认 admin 会话，普通 App 会话无效。
+_Avoid_: 后台、管理界面、App 端
+
+**运维端点（ops）**:
+`/admin/ops/*` 下的**只读**诊断端点（审计查询、配置查看）。只回答「现在是什么状态」，任何会改状态的动作用户去对应业务域做。单独成域的理由是它们跨多个底层设施（audit_log 表、Redis、各域计数器），放进任一业务域都会造成域间反向依赖。
+_Avoid_: 系统设置、运维后台、配置中心
+
+**提权上限（role escalation bound）**:
+「管理员能授予的最高角色不超过自己」这条规则：admin 只能把别人设为普通用户，授予 admin/superuser 需要 superuser。没有这条规则，三档权限会退化成两档——任一 admin 都能造出更高权限。
+_Avoid_: 权限继承、角色委派
+
+**自我保护（self-guard）**:
+「管理员不能对自己改角色或启停」这条规则。它不是防攻击，而是防**误操作把自己锁在系统外**——这种事故在真实系统里比越权更常见。
+_Avoid_: 防自杀、自我保护
+
 ### 范围与过程（六功能 effort）
 **管理台（B 端管理）**:
 供管理员使用的后端能力集合，复用既有的角色三档与 admin 会话口径；管理端 UI 不属本仓。

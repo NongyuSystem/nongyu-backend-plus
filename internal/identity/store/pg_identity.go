@@ -165,6 +165,71 @@ func (s *PGIdentityStore) SetRole(ctx context.Context, id int64, role model.Role
 	return nil
 }
 
+// ── model.UserAdminRepo ─────────────────────────────────────────────────
+
+// ListUsers 实现 model.UserAdminRepo：管理端用户列表。
+//
+// 用 id 游标而非 OFFSET：用户表只增不减，深分页时 OFFSET 要扫掉前面所有行，
+// 而 id > $after 走主键索引是直达的，也不会因为并发插入而漏记录。
+//
+// 左连 user_profiles 取姓名：画像可能还没建（用户刚注册没同步过学校档案），
+// 用 LEFT JOIN 而不是 INNER JOIN——否则「没有画像的用户」会在列表里凭空消失，
+// 而那恰恰是管理员最需要看到的一批（刚注册、还没补全信息）。
+func (s *PGIdentityStore) ListUsers(ctx context.Context, f model.UserListFilter) ([]model.UserListItem, error) {
+	limit := f.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+
+	// 动态拼条件：每个条件都对应一个显式参数，绝不把用户输入拼进 SQL。
+	var (
+		where = []string{"u.id > $1"}
+		args  = []any{f.AfterID}
+	)
+	add := func(clause string, val any) {
+		args = append(args, val)
+		where = append(where, fmt.Sprintf(clause, len(args)))
+	}
+	if kw := strings.TrimSpace(f.Keyword); kw != "" {
+		add("u.student_no ILIKE $%d", "%"+kw+"%")
+	}
+	if f.Role != nil {
+		add("u.role = $%d", int16(*f.Role))
+	}
+	if f.Status != nil {
+		add("u.status = $%d", int16(*f.Status))
+	}
+	args = append(args, limit)
+
+	query := fmt.Sprintf(`
+		SELECT u.id, u.student_no, u.role, u.status, u.created_at,
+		       COALESCE(p.name, '')
+		  FROM users u
+		  LEFT JOIN user_profiles p ON p.user_id = u.id
+		 WHERE %s
+		 ORDER BY u.id ASC
+		 LIMIT $%d`, strings.Join(where, " AND "), len(args))
+
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.UserListItem, 0, limit)
+	for rows.Next() {
+		var it model.UserListItem
+		var role, status int16
+		if err := rows.Scan(&it.ID, &it.StudentNo, &role, &status, &it.CreatedAt, &it.Name); err != nil {
+			return nil, err
+		}
+		it.Role = model.Role(role)
+		it.Status = model.UserStatus(status)
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
 // ── model.ProfileRepo ───────────────────────────────────────────────────
 
 // Upsert 实现 model.ProfileRepo（整体写入；字段分权由业务域保证）。

@@ -44,6 +44,7 @@ func (r lfUsers) ByID(_ context.Context, id int64) (platform.User, error) {
 	return platform.User{}, platform.ErrNotFound
 }
 func (r lfUsers) SetStatus(context.Context, int64, platform.UserStatus) error { return nil }
+func (r lfUsers) SetRole(context.Context, int64, platform.Role) error         { return nil }
 func (r lfUsers) TouchLogin(context.Context, int64, string, string) error     { return nil }
 
 type lfProfiles struct{}
