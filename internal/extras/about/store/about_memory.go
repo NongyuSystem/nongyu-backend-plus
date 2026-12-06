@@ -46,6 +46,19 @@ func (r *AboutMemoryRepo) CreateHistoryItem(_ context.Context, rec *about.Histor
 	return nil
 }
 
+// DeleteHistoryItem 实现 about.Repo。
+func (r *AboutMemoryRepo) DeleteHistoryItem(_ context.Context, id int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, it := range r.history {
+		if it.ID == id {
+			r.history = append(r.history[:i], r.history[i+1:]...)
+			return nil
+		}
+	}
+	return about.ErrNotFound
+}
+
 // HistoryItems 实现 about.Repo：按 (MajorSort 倒序, MajorTitle 升序,
 // VersionCode 倒序, SortOrder 倒序) 返回。
 func (r *AboutMemoryRepo) HistoryItems(_ context.Context) ([]about.HistoryRecord, error) {
@@ -80,6 +93,19 @@ func (r *AboutMemoryRepo) CreateHonor(_ context.Context, h *about.Honor) error {
 	return nil
 }
 
+// DeleteHonor 实现 about.Repo。
+func (r *AboutMemoryRepo) DeleteHonor(_ context.Context, id int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, it := range r.honors {
+		if it.ID == id {
+			r.honors = append(r.honors[:i], r.honors[i+1:]...)
+			return nil
+		}
+	}
+	return about.ErrNotFound
+}
+
 // Honors 实现 about.Repo：按 (SortOrder, ID) 升序。
 func (r *AboutMemoryRepo) Honors(_ context.Context) ([]about.Honor, error) {
 	r.mu.Lock()
@@ -104,6 +130,19 @@ func (r *AboutMemoryRepo) CreateContributor(_ context.Context, p *about.Contribu
 	r.contributors = append(r.contributors, cp)
 	p.ID = cp.ID
 	return nil
+}
+
+// DeleteContributor 实现 about.Repo。
+func (r *AboutMemoryRepo) DeleteContributor(_ context.Context, id int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, it := range r.contributors {
+		if it.ID == id {
+			r.contributors = append(r.contributors[:i], r.contributors[i+1:]...)
+			return nil
+		}
+	}
+	return about.ErrNotFound
 }
 
 // Contributors 实现 about.Repo：按 (分组权重, SortOrder, ID) 升序。

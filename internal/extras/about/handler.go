@@ -1,7 +1,9 @@
 package about
 
 import (
+	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -40,8 +42,11 @@ func RegisterSession(r gin.IRouter, svc *Service, latestVersion LatestVersionCod
 func RegisterAdmin(r gin.IRouter, svc *Service) {
 	r.GET(AdminBasePath+"/history", adminHistoryHandler(svc))
 	r.POST(AdminBasePath+"/history", adminCreateHistoryHandler(svc))
+	r.DELETE(AdminBasePath+"/history/:id", adminDeleteHistoryHandler(svc))
 	r.POST(AdminBasePath+"/honors", adminCreateHonorHandler(svc))
+	r.DELETE(AdminBasePath+"/honors/:id", adminDeleteHonorHandler(svc))
 	r.POST(AdminBasePath+"/contributors", adminCreateContributorHandler(svc))
+	r.DELETE(AdminBasePath+"/contributors/:id", adminDeleteContributorHandler(svc))
 	r.GET(AdminBasePath+"/agreements", adminAgreementsHandler(svc))
 	r.PUT(AdminBasePath+"/agreements/:key", adminUpsertAgreementHandler(svc))
 }
@@ -261,5 +266,67 @@ func adminUpsertAgreementHandler(svc *Service) gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusOK, a)
+	}
+}
+
+// ── 管理端删除 ───────────────────────────────────────────────
+
+func parseAboutID(c *gin.Context) (int64, bool) {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "id 必须是正整数"))
+		return 0, false
+	}
+	return id, true
+}
+
+// writeAboutErr 把仓储的 ErrNotFound 映射成 404，其余按统一错误处理。
+func writeAboutErr(c *gin.Context, err error) {
+	if errors.Is(err, ErrNotFound) {
+		apperr.WriteGin(c, apperr.Errorf(apperr.CodeNotFound, "记录不存在"))
+		return
+	}
+	apperr.WriteGin(c, err)
+}
+
+func adminDeleteHistoryHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, ok := parseAboutID(c)
+		if !ok {
+			return
+		}
+		if err := svc.DeleteHistoryItem(c.Request.Context(), id); err != nil {
+			writeAboutErr(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
+}
+
+func adminDeleteHonorHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, ok := parseAboutID(c)
+		if !ok {
+			return
+		}
+		if err := svc.DeleteHonor(c.Request.Context(), id); err != nil {
+			writeAboutErr(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
+}
+
+func adminDeleteContributorHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, ok := parseAboutID(c)
+		if !ok {
+			return
+		}
+		if err := svc.DeleteContributor(c.Request.Context(), id); err != nil {
+			writeAboutErr(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true})
 	}
 }

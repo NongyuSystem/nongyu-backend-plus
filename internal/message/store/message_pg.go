@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"nongyu-backend-plus/internal/platform/pg"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -142,6 +143,46 @@ func (r *MessagePGRepo) List(ctx context.Context, f message.ListFilter, after me
 		sql += ` AND (created_at, id) < (` + b.Add(after.CreatedAt) + `, ` + b.Add(after.ID) + `)`
 	}
 	sql += ` ORDER BY created_at DESC, id DESC`
+	if limit > 0 {
+		sql += ` LIMIT ` + b.Add(limit)
+	}
+
+	rows, err := r.pool.Query(ctx, sql, b.All()...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]*message.Message, 0, 16)
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// AdminList 实现 message.Repo：不按收件人过滤的管理端查询。
+//
+// 刻意不复用 List 的 filterClause：那里的 Clause 一定带 recipient_id，
+// 而这里要允许「不限收件人」。与其给 filterClause 加一个条件分支，
+// 不如把管理端的 WHERE 显式写出来——谁在用不受限查询应当一眼可见。
+func (r *MessagePGRepo) AdminList(ctx context.Context, recipientID int64, kind message.Kind, after message.PageCursor, limit int) ([]*message.Message, error) {
+	b := &pg.Args{}
+	where := []string{"TRUE"}
+	if recipientID > 0 {
+		where = append(where, "recipient_id = "+b.Add(recipientID))
+	}
+	if kind != "" {
+		where = append(where, "kind = "+b.Add(string(kind)))
+	}
+	if !after.Zero() {
+		where = append(where, "(created_at, id) < ("+b.Add(after.CreatedAt)+", "+b.Add(after.ID)+")")
+	}
+	sql := `SELECT ` + messageColumns + ` FROM messages WHERE ` + strings.Join(where, " AND ") +
+		` ORDER BY created_at DESC, id DESC`
 	if limit > 0 {
 		sql += ` LIMIT ` + b.Add(limit)
 	}

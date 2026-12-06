@@ -234,3 +234,20 @@ func (s *Service) UpsertAgreement(ctx context.Context, a *Agreement) error {
 	}
 	return s.repo.UpsertAgreement(ctx, a)
 }
+
+// ── 管理端删除 ───────────────────────────────────────────────
+
+// DeleteHistoryItem 删除一条历史记录。
+func (s *Service) DeleteHistoryItem(ctx context.Context, id int64) error {
+	return s.repo.DeleteHistoryItem(ctx, id)
+}
+
+// DeleteHonor 删除一条荣誉。
+func (s *Service) DeleteHonor(ctx context.Context, id int64) error {
+	return s.repo.DeleteHonor(ctx, id)
+}
+
+// DeleteContributor 删除一名人员。
+func (s *Service) DeleteContributor(ctx context.Context, id int64) error {
+	return s.repo.DeleteContributor(ctx, id)
+}

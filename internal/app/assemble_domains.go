@@ -14,6 +14,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"nongyu-backend-plus/internal/app/bridge"
@@ -35,6 +36,8 @@ import (
 	identityuser "nongyu-backend-plus/internal/identity/user"
 	"nongyu-backend-plus/internal/message"
 	"nongyu-backend-plus/internal/ops"
+	"nongyu-backend-plus/internal/ops/rtconfig"
+	rtstore "nongyu-backend-plus/internal/ops/rtconfig/store"
 	"nongyu-backend-plus/internal/platform"
 	"nongyu-backend-plus/internal/platform/mail"
 	"nongyu-backend-plus/internal/school/jiaowu"
@@ -544,6 +547,15 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		)
 		announcement.RegisterAdmin(adminGroup, announcementSvc, announcementUserIDOf)
 		post.RegisterAdmin(adminGroup, postSvc)
+		// 消息管理端：跨用户查看 + 管理员发通知。与用户端 /messages* 分开挂，
+		// 因为用户端「只返回本人」是硬约束，管理端则要走独立的 AdminList 方法。
+		// 这里用同一 Repo 新建一个 Service：msgSvc 定义在上面的 AuthKey 条件块内，
+		// 而管理端还需要身份域才算有门槛，两者条件不同。
+		adminMsgSvc := message.New(message.Options{
+			Repo:  repos.Messages,
+			Clock: clock,
+		})
+		message.RegisterAdmin(adminGroup, adminMsgSvc)
 		track.RegisterAdmin(adminGroup, trackSvc)
 		classroom.RegisterAdmin(adminGroup, classroomSvc)
 		// 校区底图的管理端（上传图 / 列出 / 写换算参数）。
@@ -606,6 +618,42 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 			}
 		}
 		ops.Register(adminGroup, auditQuerier)
+
+		// ── 运行时可变配置 ────────────────────────────────────────
+		//
+		// 只覆盖少数「改错不会造成安全事故」的项（见 rtconfig.Defs 的白名单）。
+		// 密钥、连接串、出站白名单等一律**不进**这里——那些只能改 .env 再重启，
+		// 给它们一个「点一下立即生效」的按钮只会放大风险面。
+		var rtRepo rtconfig.Repo
+		if pgPool != nil {
+			rtRepo = rtstore.NewPGRepo(pgPool)
+		} else {
+			rtRepo = rtstore.NewMemoryRepo()
+			logger.Warn("运行时配置使用内存实现：重启即丢失，生产应配 DATABASE_URL")
+		}
+		rtCfg := rtconfig.New(rtRepo, map[string]json.RawMessage{
+			// 环境变量值是「默认值」：库里没有覆盖时用它。
+			rtconfig.KeyRateLimitPerMinute: jsonValue(cfg.RateLimitPerMinute),
+			rtconfig.KeyWeatherRefreshMin:  jsonValue(cfg.WeatherRefreshMin),
+			rtconfig.KeyWeatherCacheTTLMin: jsonValue(cfg.WeatherCacheTTLMin),
+			rtconfig.KeySemesterEndDates:   jsonValue(cfg.SemesterEndDates),
+		})
+		// 限流阈值热生效：改完立刻作用到下一个请求。
+		if httpStack.limiter != nil {
+			rtCfg.OnChange(rtconfig.KeyRateLimitPerMinute, func(raw json.RawMessage) {
+				var n int
+				if err := json.Unmarshal(raw, &n); err == nil && n > 0 {
+					httpStack.limiter.SetLimit(n)
+					logger.Info("限流阈值已热更新", "limit", n)
+				}
+			})
+		}
+		// 启动时把库里的覆盖值加载进来（否则第一次请求前仍是 env 值）。
+		if err := rtCfg.Load(context.Background()); err != nil {
+			logger.Warn("加载运行时配置失败，将使用环境变量默认值", "err", err)
+		}
+		ops.RegisterRuntimeConfig(adminGroup, rtCfg)
+		logger.Info("运行时配置已装配：可热改项见 /admin/ops/runtime-config")
 
 		// 配置查看（已脱敏）。只读是刻意的：本仓配置全部来自环境变量，
 		// 改任何一项都要重启进程，在线写配置只会制造「看起来改了其实没改」的故障。
@@ -697,4 +745,13 @@ func countTrustedProxies(raw string) int {
 		}
 	}
 	return n
+}
+
+// jsonValue 把任意值编码成 JSON（用于构造运行时配置的环境变量默认值）。
+func jsonValue(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return json.RawMessage("null")
+	}
+	return json.RawMessage(b)
 }

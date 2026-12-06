@@ -145,6 +145,35 @@ func (r *MessageMemoryRepo) List(_ context.Context, f message.ListFilter, after 
 	return all, nil
 }
 
+// AdminList 实现 message.Repo：不按收件人过滤的管理端查询。
+//
+// 与 List 共用排序与游标逻辑，唯一区别是「可以不限收件人」。
+func (r *MessageMemoryRepo) AdminList(_ context.Context, recipientID int64, kind message.Kind, after message.PageCursor, limit int) ([]*message.Message, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	all := make([]*message.Message, 0, len(r.rows))
+	for _, m := range r.rows {
+		if recipientID > 0 && m.RecipientID != recipientID {
+			continue
+		}
+		if kind != "" && m.Kind != kind {
+			continue
+		}
+		if !message.AfterCursor(m, after) {
+			continue
+		}
+		all = append(all, cloneMessage(m))
+	}
+	sort.SliceStable(all, func(i, j int) bool {
+		return message.LessForOrder(all[i], all[j])
+	})
+	if limit > 0 && len(all) > limit {
+		all = all[:limit]
+	}
+	return all, nil
+}
+
 // UnreadCount 实现 message.Repo：count(readAt is null and deletedAt is null)。
 //
 // 注意 UnreadOnly 开关不改变结果（计数本身就只数未读行），但 kind 过滤仍生效，

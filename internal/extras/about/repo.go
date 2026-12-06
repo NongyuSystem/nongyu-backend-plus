@@ -1,6 +1,12 @@
 package about
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrNotFound 表示按 id 找不到记录。
+var ErrNotFound = errors.New("about: 记录不存在")
 
 // Repo 是本域四块内容的持久化接缝。
 //
@@ -23,6 +29,8 @@ type Repo interface {
 
 	// CreateHistoryItem 新增一条历史条目。
 	CreateHistoryItem(ctx context.Context, r *HistoryRecord) error
+	// DeleteHistoryItem 删除一条历史条目；不存在返回 ErrNotFound。
+	DeleteHistoryItem(ctx context.Context, id int64) error
 
 	// ---------- 荣誉 ----------
 
@@ -30,6 +38,8 @@ type Repo interface {
 	Honors(ctx context.Context) ([]Honor, error)
 	// CreateHonor 新增一条荣誉。
 	CreateHonor(ctx context.Context, h *Honor) error
+	// DeleteHonor 删除一条荣誉；不存在返回 ErrNotFound。
+	DeleteHonor(ctx context.Context, id int64) error
 
 	// ---------- 开发人员 ----------
 
@@ -37,6 +47,8 @@ type Repo interface {
 	Contributors(ctx context.Context) ([]Contributor, error)
 	// CreateContributor 新增一名人员。
 	CreateContributor(ctx context.Context, p *Contributor) error
+	// DeleteContributor 删除一名人员；不存在返回 ErrNotFound。
+	DeleteContributor(ctx context.Context, id int64) error
 
 	// ---------- 协议条款 ----------
 

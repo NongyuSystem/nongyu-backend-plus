@@ -55,6 +55,18 @@ func (r *AboutPGRepo) CreateHistoryItem(ctx context.Context, rec *about.HistoryR
 	return nil
 }
 
+// DeleteHistoryItem 实现 about.Repo。
+func (r *AboutPGRepo) DeleteHistoryItem(ctx context.Context, id int64) error {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM about_history WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return about.ErrNotFound
+	}
+	return nil
+}
+
 // HistoryItems 实现 about.Repo。
 func (r *AboutPGRepo) HistoryItems(ctx context.Context) ([]about.HistoryRecord, error) {
 	rows, err := r.pool.Query(ctx, `SELECT `+historyColumns+`
@@ -99,6 +111,18 @@ func (r *AboutPGRepo) CreateHonor(ctx context.Context, h *about.Honor) error {
 	return nil
 }
 
+// DeleteHonor 实现 about.Repo。
+func (r *AboutPGRepo) DeleteHonor(ctx context.Context, id int64) error {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM about_honors WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return about.ErrNotFound
+	}
+	return nil
+}
+
 // Honors 实现 about.Repo。
 func (r *AboutPGRepo) Honors(ctx context.Context) ([]about.Honor, error) {
 	rows, err := r.pool.Query(ctx, `
@@ -138,6 +162,18 @@ func (r *AboutPGRepo) CreateContributor(ctx context.Context, p *about.Contributo
 	).Scan(&p.ID)
 	if err != nil {
 		return fmt.Errorf("about: 写入开发人员失败：%w", err)
+	}
+	return nil
+}
+
+// DeleteContributor 实现 about.Repo。
+func (r *AboutPGRepo) DeleteContributor(ctx context.Context, id int64) error {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM about_contributors WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return about.ErrNotFound
 	}
 	return nil
 }

@@ -49,6 +49,16 @@ type Repo interface {
 	// MarkDeleted 软删一条（写 deletedAt）；已删视为成功（幂等）。
 	// 不存在返回 apperr.CodeNotFound。
 	MarkDeleted(ctx context.Context, id int64, at time.Time) error
+
+	// AdminList 返回**不按收件人过滤**的一页消息（管理端运维查看用）。
+	//
+	// 与 List 刻意分开而不是给 List 加「不过滤收件人」的开关：
+	// 那种开关一旦有人传错（漏传 RecipientID），用户端点就会静默变成
+	// 「返回所有人的消息」——这是本仓最不该出现的越权形态。
+	// 独立方法让「谁在用不受限查询」在代码里一眼可见。
+	//
+	// recipientID > 0 时按该用户过滤；否则不过滤。
+	AdminList(ctx context.Context, recipientID int64, kind Kind, after PageCursor, limit int) ([]*Message, error)
 }
 
 // ListFilter 是列表 / 未读数 / 全部已读共用的筛选条件。

@@ -120,6 +120,27 @@ type RateLimiter struct {
 	hits   map[string][]time.Time
 }
 
+// SetLimit 热改限流阈值。
+//
+// 只改「未来还允许多少次」，不清空已记录的命中——清空会让攻击者
+// 「改一下配置就重置配额」，虽然改配置本来就要管理员权限，
+// 但少一个需要解释的行为总是好的。阈值调小时，已有的命中会立刻生效。
+func (l *RateLimiter) SetLimit(limit int) {
+	if limit <= 0 {
+		return // 非法值忽略：宁可用旧值，也不要把限流关掉
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.limit = limit
+}
+
+// Limit 返回当前阈值（运维核对用）。
+func (l *RateLimiter) Limit() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.limit
+}
+
 // NewRateLimiter 构造限流器：每 window 内最多 limit 次（按用户独立计数）。
 func NewRateLimiter(clock platform.Clock, limit int, window time.Duration) *RateLimiter {
 	if limit <= 0 {
