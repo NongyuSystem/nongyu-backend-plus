@@ -29,6 +29,8 @@ type Repo interface {
 
 	// CreateHistoryItem 新增一条历史条目。
 	CreateHistoryItem(ctx context.Context, r *HistoryRecord) error
+	// UpdateHistoryItem 更新一条历史条目（整段替换）；不存在返回 ErrNotFound。
+	UpdateHistoryItem(ctx context.Context, r *HistoryRecord) error
 	// DeleteHistoryItem 删除一条历史条目；不存在返回 ErrNotFound。
 	DeleteHistoryItem(ctx context.Context, id int64) error
 
@@ -38,6 +40,8 @@ type Repo interface {
 	Honors(ctx context.Context) ([]Honor, error)
 	// CreateHonor 新增一条荣誉。
 	CreateHonor(ctx context.Context, h *Honor) error
+	// UpdateHonor 更新一条荣誉（整段替换）；不存在返回 ErrNotFound。
+	UpdateHonor(ctx context.Context, h *Honor) error
 	// DeleteHonor 删除一条荣誉；不存在返回 ErrNotFound。
 	DeleteHonor(ctx context.Context, id int64) error
 
@@ -47,6 +51,8 @@ type Repo interface {
 	Contributors(ctx context.Context) ([]Contributor, error)
 	// CreateContributor 新增一名人员。
 	CreateContributor(ctx context.Context, p *Contributor) error
+	// UpdateContributor 更新一名人员（整段替换）；不存在返回 ErrNotFound。
+	UpdateContributor(ctx context.Context, p *Contributor) error
 	// DeleteContributor 删除一名人员；不存在返回 ErrNotFound。
 	DeleteContributor(ctx context.Context, id int64) error
 

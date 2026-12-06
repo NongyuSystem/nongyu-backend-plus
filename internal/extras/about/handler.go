@@ -42,10 +42,13 @@ func RegisterSession(r gin.IRouter, svc *Service, latestVersion LatestVersionCod
 func RegisterAdmin(r gin.IRouter, svc *Service) {
 	r.GET(AdminBasePath+"/history", adminHistoryHandler(svc))
 	r.POST(AdminBasePath+"/history", adminCreateHistoryHandler(svc))
+	r.PATCH(AdminBasePath+"/history/:id", adminUpdateHistoryHandler(svc))
 	r.DELETE(AdminBasePath+"/history/:id", adminDeleteHistoryHandler(svc))
 	r.POST(AdminBasePath+"/honors", adminCreateHonorHandler(svc))
+	r.PATCH(AdminBasePath+"/honors/:id", adminUpdateHonorHandler(svc))
 	r.DELETE(AdminBasePath+"/honors/:id", adminDeleteHonorHandler(svc))
 	r.POST(AdminBasePath+"/contributors", adminCreateContributorHandler(svc))
+	r.PATCH(AdminBasePath+"/contributors/:id", adminUpdateContributorHandler(svc))
 	r.DELETE(AdminBasePath+"/contributors/:id", adminDeleteContributorHandler(svc))
 	r.GET(AdminBasePath+"/agreements", adminAgreementsHandler(svc))
 	r.PUT(AdminBasePath+"/agreements/:key", adminUpsertAgreementHandler(svc))
@@ -328,5 +331,69 @@ func adminDeleteContributorHandler(svc *Service) gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true})
+	}
+}
+
+// ── 管理端更新 ───────────────────────────────────────────────
+
+func adminUpdateHistoryHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, ok := parseAboutID(c)
+		if !ok {
+			return
+		}
+		var req createHistoryRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体不是合法 JSON：%v", err))
+			return
+		}
+		rec := HistoryRecord{
+			MajorTitle: req.MajorTitle, MajorSort: req.MajorSort, Summary: req.Summary,
+			VersionCode: req.VersionCode, VersionName: req.VersionName, Title: req.Title,
+			Notes: req.Notes, ReleasedAt: req.ReleasedAt, SortOrder: req.SortOrder,
+		}
+		if err := svc.UpdateHistoryItem(c.Request.Context(), id, &rec); err != nil {
+			writeAboutErr(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "id": id})
+	}
+}
+
+func adminUpdateHonorHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, ok := parseAboutID(c)
+		if !ok {
+			return
+		}
+		var h Honor
+		if err := c.ShouldBindJSON(&h); err != nil {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体不是合法 JSON：%v", err))
+			return
+		}
+		if err := svc.UpdateHonor(c.Request.Context(), id, &h); err != nil {
+			writeAboutErr(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "id": id})
+	}
+}
+
+func adminUpdateContributorHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, ok := parseAboutID(c)
+		if !ok {
+			return
+		}
+		var p Contributor
+		if err := c.ShouldBindJSON(&p); err != nil {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体不是合法 JSON：%v", err))
+			return
+		}
+		if err := svc.UpdateContributor(c.Request.Context(), id, &p); err != nil {
+			writeAboutErr(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "id": id})
 	}
 }

@@ -55,6 +55,29 @@ func (r *AboutPGRepo) CreateHistoryItem(ctx context.Context, rec *about.HistoryR
 	return nil
 }
 
+// UpdateHistoryItem 实现 about.Repo。
+func (r *AboutPGRepo) UpdateHistoryItem(ctx context.Context, rec *about.HistoryRecord) error {
+	notes := rec.Notes
+	if notes == nil {
+		notes = []string{}
+	}
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE about_history SET
+			major_title=$2, major_sort=$3, summary=$4, version_code=$5,
+			version_name=$6, title=$7, notes=$8, released_at=$9, sort_order=$10
+		 WHERE id=$1`,
+		rec.ID, rec.MajorTitle, rec.MajorSort, rec.Summary, rec.VersionCode,
+		rec.VersionName, rec.Title, notes, rec.ReleasedAt, rec.SortOrder,
+	)
+	if err != nil {
+		return fmt.Errorf("about: 更新版本历史失败：%w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return about.ErrNotFound
+	}
+	return nil
+}
+
 // DeleteHistoryItem 实现 about.Repo。
 func (r *AboutPGRepo) DeleteHistoryItem(ctx context.Context, id int64) error {
 	tag, err := r.pool.Exec(ctx, `DELETE FROM about_history WHERE id = $1`, id)
@@ -111,6 +134,24 @@ func (r *AboutPGRepo) CreateHonor(ctx context.Context, h *about.Honor) error {
 	return nil
 }
 
+// UpdateHonor 实现 about.Repo。
+func (r *AboutPGRepo) UpdateHonor(ctx context.Context, h *about.Honor) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE about_honors SET
+			title=$2, issuer=$3, level=$4, received_on=$5,
+			description=$6, icon_url=$7, sort_order=$8
+		 WHERE id=$1`,
+		h.ID, h.Title, h.Issuer, h.Level, h.Date, h.Description, h.IconURL, h.SortOrder,
+	)
+	if err != nil {
+		return fmt.Errorf("about: 更新荣誉失败：%w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return about.ErrNotFound
+	}
+	return nil
+}
+
 // DeleteHonor 实现 about.Repo。
 func (r *AboutPGRepo) DeleteHonor(ctx context.Context, id int64) error {
 	tag, err := r.pool.Exec(ctx, `DELETE FROM about_honors WHERE id = $1`, id)
@@ -162,6 +203,23 @@ func (r *AboutPGRepo) CreateContributor(ctx context.Context, p *about.Contributo
 	).Scan(&p.ID)
 	if err != nil {
 		return fmt.Errorf("about: 写入开发人员失败：%w", err)
+	}
+	return nil
+}
+
+// UpdateContributor 实现 about.Repo。
+func (r *AboutPGRepo) UpdateContributor(ctx context.Context, p *about.Contributor) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE about_contributors SET
+			group_name=$2, avatar_url=$3, name=$4, role=$5, contribution=$6, sort_order=$7
+		 WHERE id=$1`,
+		p.ID, p.Group, p.AvatarURL, p.Name, p.Role, p.Contribution, p.SortOrder,
+	)
+	if err != nil {
+		return fmt.Errorf("about: 更新人员失败：%w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return about.ErrNotFound
 	}
 	return nil
 }

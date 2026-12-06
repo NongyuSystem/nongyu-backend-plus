@@ -353,6 +353,9 @@ func (failingRepo) Honors(context.Context) ([]about.Honor, error)               
 func (failingRepo) CreateHonor(context.Context, *about.Honor) error               { return errBoom }
 func (failingRepo) Contributors(context.Context) ([]about.Contributor, error)     { return nil, errBoom }
 func (failingRepo) CreateContributor(context.Context, *about.Contributor) error   { return errBoom }
+func (failingRepo) UpdateHistoryItem(context.Context, *about.HistoryRecord) error { return errBoom }
+func (failingRepo) UpdateHonor(context.Context, *about.Honor) error               { return errBoom }
+func (failingRepo) UpdateContributor(context.Context, *about.Contributor) error   { return errBoom }
 func (failingRepo) DeleteHistoryItem(context.Context, int64) error                { return errBoom }
 func (failingRepo) DeleteHonor(context.Context, int64) error                      { return errBoom }
 func (failingRepo) DeleteContributor(context.Context, int64) error                { return errBoom }

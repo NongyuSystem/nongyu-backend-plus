@@ -75,6 +75,46 @@ func TestDeleteContributor_NotFound(t *testing.T) {
 	}
 }
 
+func TestUpdateHonor_ReflectsInAppSide(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := store.NewAboutMemoryRepo()
+	r := newAboutAdminServer(repo)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, about.AdminBasePath+"/honors",
+		bytes.NewBufferString(`{"title":"旧标题","issuer":"教育厅"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPatch, about.AdminBasePath+"/honors/1",
+		bytes.NewBufferString(`{"title":"新标题","issuer":"教育厅"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("更新应 200，实际 %d %s", w.Code, w.Body.String())
+	}
+
+	list := httptest.NewRecorder()
+	r.ServeHTTP(list, httptest.NewRequest(http.MethodGet, about.HonorsPath, nil))
+	if !strings.Contains(list.Body.String(), "新标题") || strings.Contains(list.Body.String(), "旧标题") {
+		t.Fatalf("更新后应只看到新标题，body=%s", list.Body.String())
+	}
+}
+
+func TestUpdateContributor_RejectsBadGroup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := newAboutAdminServer(store.NewAboutMemoryRepo())
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPatch, about.AdminBasePath+"/contributors/1",
+		bytes.NewBufferString(`{"name":"某人","group":"未知分组"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("非法分组应 400，实际 %d", w.Code)
+	}
+}
+
 func TestDeleteHistory_BadID(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := newAboutAdminServer(store.NewAboutMemoryRepo())

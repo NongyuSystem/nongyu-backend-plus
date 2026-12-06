@@ -237,6 +237,42 @@ func (s *Service) UpsertAgreement(ctx context.Context, a *Agreement) error {
 
 // ── 管理端删除 ───────────────────────────────────────────────
 
+// UpdateHistoryItem 更新一条历史记录（含校验）。
+func (s *Service) UpdateHistoryItem(ctx context.Context, id int64, r *HistoryRecord) error {
+	if strings.TrimSpace(r.MajorTitle) == "" {
+		return apperr.Errorf(apperr.CodeValidationFailed, "majorTitle 不能为空")
+	}
+	if strings.TrimSpace(r.VersionName) == "" {
+		return apperr.Errorf(apperr.CodeValidationFailed, "versionName 不能为空")
+	}
+	if r.VersionCode < 0 {
+		return apperr.Errorf(apperr.CodeValidationFailed, "versionCode 不能为负")
+	}
+	r.ID = id
+	return s.repo.UpdateHistoryItem(ctx, r)
+}
+
+// UpdateHonor 更新一条荣誉（含校验）。
+func (s *Service) UpdateHonor(ctx context.Context, id int64, h *Honor) error {
+	if strings.TrimSpace(h.Title) == "" {
+		return apperr.Errorf(apperr.CodeValidationFailed, "title 不能为空")
+	}
+	h.ID = id
+	return s.repo.UpdateHonor(ctx, h)
+}
+
+// UpdateContributor 更新一名人员（含校验）。
+func (s *Service) UpdateContributor(ctx context.Context, id int64, p *Contributor) error {
+	if strings.TrimSpace(p.Name) == "" {
+		return apperr.Errorf(apperr.CodeValidationFailed, "name 不能为空")
+	}
+	if err := ValidateGroup(p.Group); err != nil {
+		return err
+	}
+	p.ID = id
+	return s.repo.UpdateContributor(ctx, p)
+}
+
 // DeleteHistoryItem 删除一条历史记录。
 func (s *Service) DeleteHistoryItem(ctx context.Context, id int64) error {
 	return s.repo.DeleteHistoryItem(ctx, id)

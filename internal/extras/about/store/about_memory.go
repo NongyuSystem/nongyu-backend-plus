@@ -46,6 +46,19 @@ func (r *AboutMemoryRepo) CreateHistoryItem(_ context.Context, rec *about.Histor
 	return nil
 }
 
+// UpdateHistoryItem 实现 about.Repo。
+func (r *AboutMemoryRepo) UpdateHistoryItem(_ context.Context, rec *about.HistoryRecord) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.history {
+		if r.history[i].ID == rec.ID {
+			r.history[i] = *rec
+			return nil
+		}
+	}
+	return about.ErrNotFound
+}
+
 // DeleteHistoryItem 实现 about.Repo。
 func (r *AboutMemoryRepo) DeleteHistoryItem(_ context.Context, id int64) error {
 	r.mu.Lock()
@@ -93,6 +106,19 @@ func (r *AboutMemoryRepo) CreateHonor(_ context.Context, h *about.Honor) error {
 	return nil
 }
 
+// UpdateHonor 实现 about.Repo。
+func (r *AboutMemoryRepo) UpdateHonor(_ context.Context, h *about.Honor) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.honors {
+		if r.honors[i].ID == h.ID {
+			r.honors[i] = *h
+			return nil
+		}
+	}
+	return about.ErrNotFound
+}
+
 // DeleteHonor 实现 about.Repo。
 func (r *AboutMemoryRepo) DeleteHonor(_ context.Context, id int64) error {
 	r.mu.Lock()
@@ -130,6 +156,19 @@ func (r *AboutMemoryRepo) CreateContributor(_ context.Context, p *about.Contribu
 	r.contributors = append(r.contributors, cp)
 	p.ID = cp.ID
 	return nil
+}
+
+// UpdateContributor 实现 about.Repo。
+func (r *AboutMemoryRepo) UpdateContributor(_ context.Context, p *about.Contributor) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.contributors {
+		if r.contributors[i].ID == p.ID {
+			r.contributors[i] = *p
+			return nil
+		}
+	}
+	return about.ErrNotFound
 }
 
 // DeleteContributor 实现 about.Repo。
