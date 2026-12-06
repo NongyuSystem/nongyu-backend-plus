@@ -102,6 +102,18 @@ func (r *SkinMemoryRepo) Current(_ context.Context) (*skin.Current, error) {
 }
 
 // Activate 实现 skin.Repo。指针必须指向已登记的包（与 PG 外键同语义）。
+// Delete 实现 skin.Repo。
+func (r *SkinMemoryRepo) Delete(_ context.Context, packID, version string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := refKey(packID, version)
+	if _, ok := r.packs[key]; !ok {
+		return skin.ErrVersionNotFound
+	}
+	delete(r.packs, key)
+	return nil
+}
+
 func (r *SkinMemoryRepo) Activate(_ context.Context, packID, version string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

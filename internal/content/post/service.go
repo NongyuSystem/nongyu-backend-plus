@@ -338,6 +338,48 @@ func (s *Service) Delete(ctx context.Context, actorID, id int64) error {
 	return nil
 }
 
+// AdminUpdate 是管理端编辑（不校验作者与编辑窗口）。
+//
+// 与用户端 Update 刻意分开而不是给它加「管理员跳过」的布尔参数：
+// 那种开关一旦在某处漏传 true，用户就能绕过编辑窗口——这是最难发现的越权形态。
+// 独立方法让「谁在用不受限更新」在代码里一眼可见。
+//
+// 只有非 nil 的字段会被改（PATCH 语义），避免管理端保存表单时把没带的字段清空。
+func (s *Service) AdminUpdate(ctx context.Context, id int64, in UpdateInput) (*Post, error) {
+	p, err := s.repo.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if p.Deleted() {
+		return nil, apperr.Errorf(apperr.CodeNotFound, "帖子不存在")
+	}
+	if in.Title != nil {
+		if err := ValidateText("标题", *in.Title, MaxTitleLen); err != nil {
+			return nil, err
+		}
+		p.Title = *in.Title
+	}
+	if in.Body != nil {
+		if err := ValidateText("正文", *in.Body, MaxBodyLen); err != nil {
+			return nil, err
+		}
+		p.Body = *in.Body
+	}
+	if in.Attachments != nil {
+		if err := ValidateAttachments(*in.Attachments); err != nil {
+			return nil, err
+		}
+		p.Attachments = *in.Attachments
+	}
+	if in.Detail != nil {
+		p.Detail = in.Detail
+	}
+	if err := s.repo.Update(ctx, p); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
 // AdminDelete 是管理端软删（不校验作者；记审计由装配层负责）。
 func (s *Service) AdminDelete(ctx context.Context, id int64) error {
 	p, err := s.repo.FindByID(ctx, id)

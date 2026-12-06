@@ -126,6 +126,19 @@ func (r *SkinPGRepo) Current(ctx context.Context) (*skin.Current, error) {
 // 先确认目标包存在（外键只会挡「指针指向不存在的行」，但我们要把「包不存在」
 // 明确映射成 ErrVersionNotFound 而不是外层 500）；再用单行 upsert 原子切指针。
 // 两步都在同一进程内、以唯一约束兜底，不存在「两个请求各写一行」的竞态。
+// Delete 实现 skin.Repo。
+func (r *SkinPGRepo) Delete(ctx context.Context, packID, version string) error {
+	tag, err := r.pool.Exec(ctx,
+		`DELETE FROM skin_packs WHERE pack_id = $1 AND version = $2`, packID, version)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return skin.ErrVersionNotFound
+	}
+	return nil
+}
+
 func (r *SkinPGRepo) Activate(ctx context.Context, packID, version string) error {
 	var exists bool
 	if err := r.pool.QueryRow(ctx, `

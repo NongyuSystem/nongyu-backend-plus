@@ -194,3 +194,33 @@ func (s *Service) OpenPack(ctx context.Context, rec *Release) (io.ReadCloser, er
 	}
 	return rc, nil
 }
+
+// Delete 删除一个已发布版本（元数据 + 对象）。
+//
+// 顺序是刻意的：**先删元数据，再删对象**。
+// 反过来的话会有一个窗口「元数据说版本还在，但下载已经 404」，
+// 那个窗口里客户端拿到的 latest 指向一个取不到的包。先删元数据则相反：
+// 短暂窗口里对象还在但没人引用它，是安全的。
+//
+// 删掉最新版后，「最新」会自动回落到次新版——因为本域用 versionCode 最大者
+// 判定最新，不做激活指针。这是删除语义的一部分，不是副作用。
+func (s *Service) Delete(ctx context.Context, appID string, versionCode int64) error {
+	rec, err := s.repo.GetByRef(ctx, appID, versionCode)
+	if err != nil {
+		if errors.Is(err, ErrReleaseNotFound) {
+			return apperr.Errorf(apperr.CodeNotFound, "版本不存在")
+		}
+		return err
+	}
+	if err := s.repo.Delete(ctx, appID, versionCode); err != nil {
+		return err
+	}
+	// 对象删除失败不回滚元数据：元数据已删，这个对象已经是孤儿，
+	// 下次清理任务会处理它；回滚反而会重新暴露一个不该存在的版本。
+	if s.store != nil {
+		if derr := s.store.Delete(ctx, rec.ObjectKey); derr != nil {
+			s.logger.Warn("删除安装包对象失败（元数据已删）", "key", rec.ObjectKey, "err", derr)
+		}
+	}
+	return nil
+}

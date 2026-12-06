@@ -46,6 +46,7 @@ func RegisterAdmin(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 		userIDOf = func(*gin.Context) (string, bool) { return "", false }
 	}
 	r.POST("/admin/releases", uploadHandler(svc, userIDOf))
+	r.DELETE("/admin/releases/:versionCode", deleteReleaseHandler(svc))
 }
 
 // ---------- 响应形状 ----------
@@ -353,6 +354,24 @@ func tooLargeOrValidation(err error) error {
 		return apperr.Errorf(apperr.CodePayloadTooLarge, "安装包超过 %d 字节", MaxPackBytes)
 	}
 	return apperr.Errorf(apperr.CodeValidationFailed, "multipart 读取失败：%v", err)
+}
+
+// deleteReleaseHandler 管理端删除一个已发布版本。
+//
+// applicationId 走 query（与既有下载端点一致），versionCode 走路径。
+func deleteReleaseHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		code, err := strconv.ParseInt(c.Param("versionCode"), 10, 64)
+		if err != nil || code <= 0 {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "versionCode 必须是正整数"))
+			return
+		}
+		if err := svc.Delete(c.Request.Context(), c.Query(appIDParam), code); err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "versionCode": code})
+	}
 }
 
 // 编译期确认：JSON 编解码仍走标准库（响应体是裸结构体，不做自定义序列化）。

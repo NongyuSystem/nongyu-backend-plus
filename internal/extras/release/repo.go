@@ -40,4 +40,11 @@ type Repo interface {
 	// 刻意不提供「激活指针」：本域用「取最大」这一条单调规则决定最新，
 	// 不引入第二个真值来源（见 Spec #80 的 Implementation Decisions）。
 	Latest(ctx context.Context, appID string) (*Release, error)
+
+	// Delete 删除一条发布记录的元数据；不存在返回 ErrReleaseNotFound。
+	//
+	// 只删元数据，不碰对象存储里的包体——那个由 Service.Delete 负责，
+	// 顺序是「先删元数据再删对象」：反过来的话元数据还在，但下载已经 404，
+	// 那条记录会变成永远无法交付的死条目。
+	Delete(ctx context.Context, appID string, versionCode int64) error
 }

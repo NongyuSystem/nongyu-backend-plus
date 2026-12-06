@@ -49,6 +49,7 @@ func RegisterAdmin(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 	r.POST("/admin/skins", uploadHandler(svc, userIDOf))
 	r.GET("/admin/skins", listHandler(svc))
 	r.POST("/admin/skins/:packId/:version/activate", activateHandler(svc))
+	r.DELETE("/admin/skins/:packId/:version", deleteSkinHandler(svc))
 }
 
 // ---------- App 侧 ----------
@@ -201,6 +202,19 @@ func activateHandler(svc *Service) gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "packId": c.Param("packId"), "version": c.Param("version")})
+	}
+}
+
+// deleteSkinHandler 管理端删除一个皮肤包版本。
+// 当前激活的版本会被 Service.Delete 拒绝（409），要求先切换版本。
+func deleteSkinHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		packID, version := c.Param("packId"), c.Param("version")
+		if err := svc.Delete(c.Request.Context(), packID, version); err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "packId": packID, "version": version})
 	}
 }
 

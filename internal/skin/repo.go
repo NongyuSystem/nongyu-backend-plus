@@ -36,4 +36,10 @@ type Repo interface {
 	// Activate 把全局单指针原子地切到 (packId, version)。
 	// 该记录必须已存在，否则返回 ErrVersionNotFound。
 	Activate(ctx context.Context, packID, version string) error
+
+	// Delete 删除一条包记录；不存在返回 ErrVersionNotFound。
+	//
+	// 不级联清当前指针：删掉激活中的包会让指针悬空，客户端拿到的 current
+	// 指向一个不存在的版本。调用方必须先切换到别的版本再删。
+	Delete(ctx context.Context, packID, version string) error
 }

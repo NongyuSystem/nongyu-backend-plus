@@ -269,3 +269,37 @@ func (s *Service) Activate(ctx context.Context, packID, version string) error {
 	s.logger.Info("皮肤包已激活（全局单指针切换）", "packId", packID, "version", version)
 	return nil
 }
+
+// Delete 删除一个皮肤包版本（管理端）。
+//
+// 三条硬约束：
+//  1. **不能删当前激活的版本**：那会让全局单指针悬空，客户端的 current
+//     指向一个取不到的包。要删就先 Activate 到别的版本。
+//  2. 先删元数据再删对象：与 release 域同理由，避免「元数据在但下载 404」。
+//  3. 对象删除失败不回滚：元数据已删，对象成了孤儿，留给清理任务。
+func (s *Service) Delete(ctx context.Context, packID, version string) error {
+	if !IsSafeSegment(packID) || !IsSafeSegment(version) {
+		return apperr.Errorf(apperr.CodeValidationFailed, "packId / version 非法")
+	}
+	cur, err := s.repo.Current(ctx)
+	if err == nil && cur.PackID == packID && cur.Version == version {
+		return apperr.Errorf(apperr.CodeConflict, "不能删除当前激活的皮肤包，请先切换版本")
+	}
+	// Current 报「没有指针」是正常态（还没激活过任何包），不阻断删除。
+	p, err := s.repo.GetByRef(ctx, packID, version)
+	if err != nil {
+		if errors.Is(err, ErrVersionNotFound) {
+			return apperr.Errorf(apperr.CodeNotFound, "皮肤包不存在")
+		}
+		return err
+	}
+	if err := s.repo.Delete(ctx, packID, version); err != nil {
+		return err
+	}
+	if s.store != nil && p.ObjectKey != "" {
+		if derr := s.store.Delete(ctx, p.ObjectKey); derr != nil {
+			s.logger.Warn("删除皮肤包对象失败（元数据已删）", "key", p.ObjectKey, "err", derr)
+		}
+	}
+	return nil
+}

@@ -91,6 +91,18 @@ func (r *ReleaseMemoryRepo) GetByRef(_ context.Context, appID string, versionCod
 	return &cp, nil
 }
 
+// Delete 实现 release.Repo。
+func (r *ReleaseMemoryRepo) Delete(_ context.Context, appID string, versionCode int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := refKey(appID, versionCode)
+	if _, ok := r.rows[key]; !ok {
+		return release.ErrReleaseNotFound
+	}
+	delete(r.rows, key)
+	return nil
+}
+
 // Latest 实现 release.Repo：返回 versionCode 最大的那条。
 func (r *ReleaseMemoryRepo) Latest(_ context.Context, appID string) (*release.Release, error) {
 	r.mu.Lock()

@@ -58,6 +58,7 @@ func RegisterAdmin(r gin.IRouter, svc *Service) {
 	// 管理端单帖详情：处理举报/申诉时必须能看单条（列表不够）。
 	// 它带真实作者（adminView），而读者侧详情不带——这正是两个入口分开的理由。
 	r.GET("/admin/posts/:id", adminGetHandler(svc))
+	r.PATCH("/admin/posts/:id", adminUpdateHandler(svc))
 	r.DELETE("/admin/posts/:id", adminDeleteHandler(svc))
 }
 
@@ -416,6 +417,39 @@ func deleteReplyHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	}
+}
+
+// adminUpdateHandler 是管理端编辑：可越过作者身份与编辑窗口限制。
+//
+// 与用户端 updateHandler 分开：用户端传 uid 进去做作者校验，
+// 这里**不传任何身份**——管理员的身份已由 adminGroup 保证，
+// 把 uid 传进来反而会让 AdminUpdate 退化成普通 Update。
+func adminUpdateHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, err := parseID(c.Param("id"))
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		var in struct {
+			Title       *string        `json:"title"`
+			Body        *string        `json:"body"`
+			Attachments *[]string      `json:"attachments"`
+			Detail      map[string]any `json:"detail"`
+		}
+		if err := c.ShouldBindJSON(&in); err != nil {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体非法"))
+			return
+		}
+		p, err := svc.AdminUpdate(c.Request.Context(), id, UpdateInput{
+			Title: in.Title, Body: in.Body, Attachments: in.Attachments, Detail: in.Detail,
+		})
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"data": toAdmin(p)})
 	}
 }
 

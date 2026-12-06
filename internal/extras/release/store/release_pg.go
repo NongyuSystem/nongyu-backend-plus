@@ -74,6 +74,19 @@ func (r *ReleasePGRepo) GetByRef(ctx context.Context, appID string, versionCode 
 	return rec, nil
 }
 
+// Delete 实现 release.Repo。
+func (r *ReleasePGRepo) Delete(ctx context.Context, appID string, versionCode int64) error {
+	tag, err := r.pool.Exec(ctx,
+		`DELETE FROM app_releases WHERE app_id = $1 AND version_code = $2`, appID, versionCode)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return release.ErrReleaseNotFound
+	}
+	return nil
+}
+
 // Latest 实现 release.Repo：versionCode 最大的那条。
 func (r *ReleasePGRepo) Latest(ctx context.Context, appID string) (*release.Release, error) {
 	row := r.pool.QueryRow(ctx, `SELECT `+releaseColumns+`
