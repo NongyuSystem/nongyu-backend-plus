@@ -133,9 +133,18 @@ func adminGetUserHandler(svc *UserAdminService) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		prof, perr := svc.ProfileOf(c.Request.Context(), actorID, actorRole, id)
+		prof, perr := svc.ProfileOf(c.Request.Context(), actorID, actorRole, u)
 		if perr != nil {
 			apperr.WriteGin(c, perr)
+			return
+		}
+		// 学校同步的完整学籍档案（一卡通、宿舍、紧急联系人、家庭地址等）
+		// 也并入本响应——管理端只有一个用户详情入口，不按来源分流。
+		// 非超管拿到 nil（service 层已按角色拦），前端据此不渲染该块。
+		xsgz, xerr := svc.FullStudentProfile(c.Request.Context(), actorID, actorRole, u.StudentNo)
+		if xerr != nil {
+			// 学籍档案读失败不应挡住基础信息展示：记日志、该块置空。
+			apperr.WriteGin(c, xerr)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{
@@ -145,6 +154,8 @@ func adminGetUserHandler(svc *UserAdminService) gin.HandlerFunc {
 			"status":    int16(u.Status),
 			"createdAt": u.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
 			"profile":   prof,
+			// 学籍档案：未同步或非超管时为 null。
+			"studentProfile": xsgz,
 		})
 	}
 }

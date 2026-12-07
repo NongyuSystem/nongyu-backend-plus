@@ -59,7 +59,7 @@ func newAdminSvcWithPII(t *testing.T) (*user.UserAdminService, *fakeProfiles, *[
 func TestProfileOf_AdminSeesNoPII(t *testing.T) {
 	svc, _, audits := newAdminSvcWithPII(t)
 
-	v, err := svc.ProfileOf(context.Background(), 1, platform.RoleAdmin, 7)
+	v, err := svc.ProfileOf(context.Background(), 1, platform.RoleAdmin, platform.User{ID: 7})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestProfileOf_AdminSeesNoPII(t *testing.T) {
 func TestProfileOf_SuperUserSeesFullIDCard(t *testing.T) {
 	svc, _, _ := newAdminSvcWithPII(t)
 
-	v, err := svc.ProfileOf(context.Background(), 1, platform.RoleSuperUser, 7)
+	v, err := svc.ProfileOf(context.Background(), 1, platform.RoleSuperUser, platform.User{ID: 7})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestProfileOf_SuperUserSeesFullIDCard(t *testing.T) {
 func TestProfileOf_SuperUserAccessIsAudited(t *testing.T) {
 	svc, _, audits := newAdminSvcWithPII(t)
 
-	if _, err := svc.ProfileOf(context.Background(), 99, platform.RoleSuperUser, 7); err != nil {
+	if _, err := svc.ProfileOf(context.Background(), 99, platform.RoleSuperUser, platform.User{ID: 7}); err != nil {
 		t.Fatal(err)
 	}
 	if len(*audits) != 1 {
@@ -111,7 +111,7 @@ func TestProfileOf_NoSealedIDCardExplainsWhy(t *testing.T) {
 	svc, profiles, audits := newAdminSvcWithPII(t)
 	profiles.p.IDCardSealed = nil
 
-	v, err := svc.ProfileOf(context.Background(), 1, platform.RoleSuperUser, 7)
+	v, err := svc.ProfileOf(context.Background(), 1, platform.RoleSuperUser, platform.User{ID: 7})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestProfileOf_MissingProfileIsNotError(t *testing.T) {
 	svc, profiles, _ := newAdminSvcWithPII(t)
 	profiles.found = false
 
-	v, err := svc.ProfileOf(context.Background(), 1, platform.RoleSuperUser, 7)
+	v, err := svc.ProfileOf(context.Background(), 1, platform.RoleSuperUser, platform.User{ID: 7})
 	if err != nil {
 		t.Fatalf("画像不存在是正常态，不应报错：%v", err)
 	}

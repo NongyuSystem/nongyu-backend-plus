@@ -19,6 +19,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"nongyu-backend-plus/internal/apperr"
 	"nongyu-backend-plus/internal/platform"
@@ -34,10 +35,57 @@ type UserAdminService struct {
 	// audit 记敏感访问（可为 nil）。查身份证这类操作必须留痕，
 	// 否则事后无法回答「谁在什么时候看了谁的身份证」。
 	audit AuditFunc
+	// studentProfile 读学工完整学籍档案（可为 nil：未注入时详情里没有该块）。
+	studentProfile StudentProfileReader
+}
+
+// StudentProfileReader 读学工完整学籍档案（由 identity store 实现，装配层注入）。
+//
+// 用接口而不是直接依赖具体 store 类型：user 子域只关心「能不能按学号读到档案」，
+// 不该知道它在哪张表、怎么连库。
+type StudentProfileReader interface {
+	// FullStudentProfile 返回该学号的完整学籍档案（any：结构体由 store 定义）。
+	// 第二个返回值 true 表示「该用户还没有学工档案」（正常态，不是错误）。
+	FullStudentProfile(ctx context.Context, studentNo string) (any, bool, error)
 }
 
 // AuditFunc 记一条管理端敏感访问。
 type AuditFunc func(action, target string)
+
+// WithStudentProfileReader 注入学籍档案读取能力（装配层调用）。
+func (s *UserAdminService) WithStudentProfileReader(r StudentProfileReader) *UserAdminService {
+	s.studentProfile = r
+	return s
+}
+
+// FullStudentProfile 返回学工完整学籍档案（仅超管）。
+//
+// 与 ProfileView 的分工：那个是「农屿自己的画像」（nickname/avatar 等可改字段），
+// 这个是**学校同步的原始学籍档案**（一卡通、宿舍、紧急联系人、家庭地址等）。
+// 两者字段部分重叠但来源不同，合在一起给超管才能看全。
+//
+// 返回 (nil, nil) 表示该用户还没同步过学工档案——正常态，前端显示「暂无」即可。
+func (s *UserAdminService) FullStudentProfile(ctx context.Context, actorID int64, actorRole platform.Role, studentNo string) (any, error) {
+	if actorRole < platform.RoleSuperUser {
+		// 非超管一律看不到，且不回「有没有档案」——避免用有无来探测账号状态。
+		return nil, nil
+	}
+	if s.studentProfile == nil {
+		return nil, nil
+	}
+	prof, missing, err := s.studentProfile.FullStudentProfile(ctx, studentNo)
+	if err != nil {
+		return nil, fmt.Errorf("读取学籍档案失败：%w", err)
+	}
+	if missing || prof == nil {
+		return nil, nil
+	}
+	// 学籍档案同样含身份证与联系方式，读一次记一条审计。
+	if s.audit != nil {
+		s.audit("admin_view_xsgz", fmt.Sprintf("student:%s actor:%d", studentNo, actorID))
+	}
+	return prof, nil
+}
 
 // WithPII 注入解密能力与审计回调（装配层调用）。
 //
@@ -113,6 +161,20 @@ type ProfileView struct {
 	QQ                string `json:"qq,omitempty"`
 	Email             string `json:"email,omitempty"`
 	Birthday          string `json:"birthday,omitempty"`
+	// AvatarSourceURL 是统一身份认证下发的头像源地址（与用户自己设的
+	// AvatarURL 不同：那个是农屿内展示用的，这个是学校侧原始地址）。
+	AvatarSourceURL string `json:"avatarSourceUrl,omitempty"`
+	// UpdatedAt 是画像最后一次同步/修改的时间。
+	// 排障时要判断「这个人的信息是不是很久没更新了」，靠它。
+	UpdatedAt string `json:"updatedAt,omitempty"`
+
+	// ── 登录审计（来自 users 表，不是画像）──────────────────
+	//
+	// 这三项只在「查看完整信息」时有意义：排查异常登录、判断账号是否被盗用。
+	// 它们属于账号行为数据，同样只对超管返回。
+	LastLoginIP     string `json:"lastLoginIp,omitempty"`
+	LastLoginDevice string `json:"lastLoginDevice,omitempty"`
+	LastLoginAt     string `json:"lastLoginAt,omitempty"`
 }
 
 // ListResult 是一页用户。
@@ -180,24 +242,47 @@ func (s *UserAdminService) List(ctx context.Context, f ListQuery) (ListResult, e
 // 审计：只要本次实际返回了身份证号，就记一条 admin_view_pii。
 // 不记的话，事后无法回答「谁在什么时候看了谁的身份证」——而滥用权限查隐私
 // 正是这类接口最大的风险。
-func (s *UserAdminService) ProfileOf(ctx context.Context, actorID int64, actorRole platform.Role, targetID int64) (ProfileView, error) {
-	p, err := s.profiles.ByUserID(ctx, targetID)
+func (s *UserAdminService) ProfileOf(ctx context.Context, actorID int64, actorRole platform.Role, u platform.User) (ProfileView, error) {
+	// 登录审计来自 users 表：即使画像不存在也要能返回它
+	//（「这个号从没登录过、或刚注册还没同步档案」本身就是排障信息）。
+	var v ProfileView
+	if actorRole >= platform.RoleSuperUser {
+		v.LastLoginIP = u.LastLoginIP
+		v.LastLoginDevice = u.LastLoginDevice
+		if u.LastLoginAt != nil {
+			v.LastLoginAt = u.LastLoginAt.UTC().Format(time.RFC3339)
+		}
+	}
+
+	p, err := s.profiles.ByUserID(ctx, u.ID)
 	if err != nil {
 		if platform.IsNotFound(err) {
-			// 画像还没建（用户刚注册没同步过学校档案）是正常态，不是错误。
-			return ProfileView{}, nil
+			// 画像还没建是正常态，不是错误——登录审计照常返回。
+			return v, nil
 		}
 		return ProfileView{}, fmt.Errorf("读取画像失败：%w", err)
 	}
 
-	v := ProfileView{
-		Name: p.Name, Nickname: p.Nickname, Gender: p.Gender,
-		College: p.College, Major: p.Major, ClassName: p.ClassName, Grade: p.Grade,
-		ExamNo: p.ExamNo, StudyDuration: p.StudyDuration, EducationLevel: p.EducationLevel,
-		NewMajor: p.NewMajor, NewClassName: p.NewClassName,
-		EnrollmentStatus: p.EnrollmentStatus, EnrollmentDate: p.EnrollmentDate,
-		Nation: p.Nation, PoliticalStatus: p.PoliticalStatus,
-		Specialty: p.Specialty, AvatarURL: p.AvatarURL,
+	v.Name = p.Name
+	v.Nickname = p.Nickname
+	v.Gender = p.Gender
+	v.College = p.College
+	v.Major = p.Major
+	v.ClassName = p.ClassName
+	v.Grade = p.Grade
+	v.ExamNo = p.ExamNo
+	v.StudyDuration = p.StudyDuration
+	v.EducationLevel = p.EducationLevel
+	v.NewMajor = p.NewMajor
+	v.NewClassName = p.NewClassName
+	v.EnrollmentStatus = p.EnrollmentStatus
+	v.EnrollmentDate = p.EnrollmentDate
+	v.Nation = p.Nation
+	v.PoliticalStatus = p.PoliticalStatus
+	v.Specialty = p.Specialty
+	v.AvatarURL = p.AvatarURL
+	if !p.UpdatedAt.IsZero() {
+		v.UpdatedAt = p.UpdatedAt.UTC().Format(time.RFC3339)
 	}
 
 	// 敏感档：非超管到此为止。
@@ -213,6 +298,7 @@ func (s *UserAdminService) ProfileOf(ctx context.Context, actorID int64, actorRo
 	v.QQ = p.QQ
 	v.Email = p.Email
 	v.Birthday = p.Birthday
+	v.AvatarSourceURL = p.AvatarSourceURL
 
 	// 解密完整身份证号。失败不静默：用 IDCardUnavailable 说明原因，
 	// 否则调用方会误以为「这个人没录身份证」。
@@ -229,7 +315,7 @@ func (s *UserAdminService) ProfileOf(ctx context.Context, actorID int64, actorRo
 		} else {
 			v.IDCard = string(plain)
 			if s.audit != nil {
-				s.audit("admin_view_pii", fmt.Sprintf("user:%d actor:%d", targetID, actorID))
+				s.audit("admin_view_pii", fmt.Sprintf("user:%d actor:%d", u.ID, actorID))
 			}
 		}
 	}
