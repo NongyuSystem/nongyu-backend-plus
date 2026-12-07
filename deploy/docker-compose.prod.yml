@@ -70,4 +70,9 @@ services:
       # 但一旦 server 容器被攻破，攻击者就能通过 socket 控制宿主机。
       # 这是明确的权衡：换来了「在管理台看日志、改 .env 后重启生效」的能力。
       - /var/run/docker.sock:/var/run/docker.sock:ro
+    # socket 在宿主机上是 root:docker (0660)，而镜像以 nonroot 运行。
+    # 把容器的 nonroot 用户附加到宿主机的 docker 组（GID 121）才能读写 socket。
+    # 比切到 root 安全：容器内仍是非 root，只多一个补充组。
+    group_add:
+      - "121"
     restart: unless-stopped
