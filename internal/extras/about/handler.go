@@ -204,32 +204,45 @@ func adminCreateHistoryHandler(svc *Service) gin.HandlerFunc {
 
 func adminCreateHonorHandler(svc *Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		var h Honor
-		if err := c.ShouldBindJSON(&h); err != nil {
+		var req honorRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
 			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体不是合法 JSON：%v", err))
 			return
 		}
+		h := req.toHonor(0)
 		h.Title = strings.TrimSpace(h.Title)
 		if err := svc.CreateHonor(c.Request.Context(), &h); err != nil {
 			apperr.WriteGin(c, err)
 			return
 		}
-		c.JSON(http.StatusCreated, h)
+		// 回显用管理端请求体形状（含 sortOrder），与更新端点一致；
+		// 不能直接 c.JSON(h)，那会把 App 视图的 json:"-" 语义带进来丢掉 sortOrder。
+		c.JSON(http.StatusCreated, gin.H{
+			"id": h.ID, "title": h.Title, "issuer": h.Issuer, "level": h.Level,
+			"date": h.Date, "description": h.Description, "iconUrl": h.IconURL,
+			"sortOrder": h.SortOrder,
+		})
 	}
 }
 
 func adminCreateContributorHandler(svc *Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		var p Contributor
-		if err := c.ShouldBindJSON(&p); err != nil {
+		var req contributorRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
 			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体不是合法 JSON：%v", err))
 			return
 		}
+		p := req.toContributor(0)
 		if err := svc.CreateContributor(c.Request.Context(), &p); err != nil {
 			apperr.WriteGin(c, err)
 			return
 		}
-		c.JSON(http.StatusCreated, p)
+		// 回显含 sortOrder，理由同荣誉。
+		c.JSON(http.StatusCreated, gin.H{
+			"id": p.ID, "group": p.Group, "avatarUrl": p.AvatarURL,
+			"name": p.Name, "role": p.Role, "contribution": p.Contribution,
+			"sortOrder": p.SortOrder,
+		})
 	}
 }
 
@@ -360,22 +373,67 @@ func adminUpdateHistoryHandler(svc *Service) gin.HandlerFunc {
 	}
 }
 
+// honorRequest 是管理端写入荣誉的请求体。
+//
+// 为什么不用 Honor 直接绑定：Honor.SortOrder 的 tag 是 `json:"-"`，
+// 因为 App 侧的 /about/honors 直接序列化 []Honor，不应把内部排序权重暴露给读者。
+// 但管理端**必须**能读写它，否则编辑时 sortOrder 恒为 0，
+// 一改就把排序打回最前（曾经的真实缺陷）。
+// 用独立请求体把「App 视图」与「管理端可写字段」分开，两边都正确。
+type honorRequest struct {
+	Title       string `json:"title"`
+	Issuer      string `json:"issuer"`
+	Level       string `json:"level"`
+	Date        string `json:"date"`
+	Description string `json:"description"`
+	IconURL     string `json:"iconUrl"`
+	SortOrder   int    `json:"sortOrder"`
+}
+
+func (r honorRequest) toHonor(id int64) Honor {
+	return Honor{
+		ID: id, Title: r.Title, Issuer: r.Issuer, Level: r.Level,
+		Date: r.Date, Description: r.Description, IconURL: r.IconURL,
+		SortOrder: r.SortOrder,
+	}
+}
+
 func adminUpdateHonorHandler(svc *Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id, ok := parseAboutID(c)
 		if !ok {
 			return
 		}
-		var h Honor
-		if err := c.ShouldBindJSON(&h); err != nil {
+		var req honorRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
 			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体不是合法 JSON：%v", err))
 			return
 		}
+		h := req.toHonor(id)
 		if err := svc.UpdateHonor(c.Request.Context(), id, &h); err != nil {
 			writeAboutErr(c, err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"ok": true, "id": id})
+	}
+}
+
+// contributorRequest 是管理端写入人员的请求体。理由同 honorRequest：
+// Contributor.SortOrder 是 `json:"-"`（App 视图不暴露排序权重），
+// 管理端要用独立请求体才能读写它。
+type contributorRequest struct {
+	Group        string `json:"group"`
+	AvatarURL    string `json:"avatarUrl"`
+	Name         string `json:"name"`
+	Role         string `json:"role"`
+	Contribution string `json:"contribution"`
+	SortOrder    int    `json:"sortOrder"`
+}
+
+func (r contributorRequest) toContributor(id int64) Contributor {
+	return Contributor{
+		ID: id, Group: r.Group, AvatarURL: r.AvatarURL, Name: r.Name,
+		Role: r.Role, Contribution: r.Contribution, SortOrder: r.SortOrder,
 	}
 }
 
@@ -385,11 +443,12 @@ func adminUpdateContributorHandler(svc *Service) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		var p Contributor
-		if err := c.ShouldBindJSON(&p); err != nil {
+		var req contributorRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
 			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体不是合法 JSON：%v", err))
 			return
 		}
+		p := req.toContributor(id)
 		if err := svc.UpdateContributor(c.Request.Context(), id, &p); err != nil {
 			writeAboutErr(c, err)
 			return
