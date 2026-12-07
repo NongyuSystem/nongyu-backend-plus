@@ -44,9 +44,15 @@ func RegisterAdmin(r gin.IRouter, svc *Service) {
 	r.POST(AdminBasePath+"/history", adminCreateHistoryHandler(svc))
 	r.PATCH(AdminBasePath+"/history/:id", adminUpdateHistoryHandler(svc))
 	r.DELETE(AdminBasePath+"/history/:id", adminDeleteHistoryHandler(svc))
+	// 荣誉与人员的**管理端列表**必须单独提供：App 侧的 /about/honors 与
+	// /about/contributors 直接序列化 []Honor / []Contributor，而它们的 SortOrder
+	// 是 json:"-"（不向读者暴露排序权重）。若管理端只能走 App 端点，
+	// 客户端就读不到现有排序值，编辑时只能传 0 —— 等于被迫把排序清空。
+	r.GET(AdminBasePath+"/honors", adminListHonorsHandler(svc))
 	r.POST(AdminBasePath+"/honors", adminCreateHonorHandler(svc))
 	r.PATCH(AdminBasePath+"/honors/:id", adminUpdateHonorHandler(svc))
 	r.DELETE(AdminBasePath+"/honors/:id", adminDeleteHonorHandler(svc))
+	r.GET(AdminBasePath+"/contributors", adminListContributorsHandler(svc))
 	r.POST(AdminBasePath+"/contributors", adminCreateContributorHandler(svc))
 	r.PATCH(AdminBasePath+"/contributors/:id", adminUpdateContributorHandler(svc))
 	r.DELETE(AdminBasePath+"/contributors/:id", adminDeleteContributorHandler(svc))
@@ -202,6 +208,50 @@ func adminCreateHistoryHandler(svc *Service) gin.HandlerFunc {
 	}
 }
 
+// adminListHonorsHandler 返回荣誉的管理端视图（**含 sortOrder**）。
+//
+// 为什么必须有它：App 侧的 /about/honors 直接序列化 []Honor，SortOrder 是
+// json:"-"（不向读者暴露排序权重）。管理端若只能走那个端点，就读不到现有排序，
+// 编辑时只能传 0 —— 被迫把排序清空。
+func adminListHonorsHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		items, err := svc.HonorsRaw(c.Request.Context())
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		out := make([]gin.H, 0, len(items))
+		for _, h := range items {
+			out = append(out, gin.H{
+				"id": h.ID, "title": h.Title, "issuer": h.Issuer, "level": h.Level,
+				"date": h.Date, "description": h.Description, "iconUrl": h.IconURL,
+				"sortOrder": h.SortOrder,
+			})
+		}
+		c.JSON(http.StatusOK, gin.H{"items": out})
+	}
+}
+
+// adminListContributorsHandler 同上，返回含 sortOrder 的人员列表。
+func adminListContributorsHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		items, err := svc.ContributorsRaw(c.Request.Context())
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		out := make([]gin.H, 0, len(items))
+		for _, p := range items {
+			out = append(out, gin.H{
+				"id": p.ID, "group": p.Group, "avatarUrl": p.AvatarURL,
+				"name": p.Name, "role": p.Role, "contribution": p.Contribution,
+				"sortOrder": p.SortOrder,
+			})
+		}
+		c.JSON(http.StatusOK, gin.H{"items": out})
+	}
+}
+
 func adminCreateHonorHandler(svc *Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var req honorRequest
@@ -209,7 +259,7 @@ func adminCreateHonorHandler(svc *Service) gin.HandlerFunc {
 			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体不是合法 JSON：%v", err))
 			return
 		}
-		h := req.toHonor(0)
+		h := req.toHonor(0, nil)
 		h.Title = strings.TrimSpace(h.Title)
 		if err := svc.CreateHonor(c.Request.Context(), &h); err != nil {
 			apperr.WriteGin(c, err)
@@ -232,7 +282,7 @@ func adminCreateContributorHandler(svc *Service) gin.HandlerFunc {
 			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体不是合法 JSON：%v", err))
 			return
 		}
-		p := req.toContributor(0)
+		p := req.toContributor(0, nil)
 		if err := svc.CreateContributor(c.Request.Context(), &p); err != nil {
 			apperr.WriteGin(c, err)
 			return
@@ -387,15 +437,27 @@ type honorRequest struct {
 	Date        string `json:"date"`
 	Description string `json:"description"`
 	IconURL     string `json:"iconUrl"`
-	SortOrder   int    `json:"sortOrder"`
+	// SortOrder 用 *int 而不是 int：PATCH 不传该字段时必须**保留原值**，
+	// 而不是静默清成 0。用值类型无法区分「没传」与「显式传 0」，
+	// 那正是上一轮「编辑把排序重置为 0」缺陷的另一半成因。
+	SortOrder *int `json:"sortOrder"`
 }
 
-func (r honorRequest) toHonor(id int64) Honor {
-	return Honor{
+// toHonor 把请求体映射成模型。sortOrder 为 nil 时保留 existing 的原值。
+//
+// existing 传 nil 表示「新建」：此时未传 sortOrder 就落 0（新记录默认排最前）。
+func (r honorRequest) toHonor(id int64, existing *Honor) Honor {
+	h := Honor{
 		ID: id, Title: r.Title, Issuer: r.Issuer, Level: r.Level,
 		Date: r.Date, Description: r.Description, IconURL: r.IconURL,
-		SortOrder: r.SortOrder,
 	}
+	switch {
+	case r.SortOrder != nil:
+		h.SortOrder = *r.SortOrder
+	case existing != nil:
+		h.SortOrder = existing.SortOrder
+	}
+	return h
 }
 
 func adminUpdateHonorHandler(svc *Service) gin.HandlerFunc {
@@ -409,12 +471,23 @@ func adminUpdateHonorHandler(svc *Service) gin.HandlerFunc {
 			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体不是合法 JSON：%v", err))
 			return
 		}
-		h := req.toHonor(id)
-		if err := svc.UpdateHonor(c.Request.Context(), id, &h); err != nil {
+		// 先读现有记录：PATCH 未传 sortOrder 时要保留原值，不能清成 0。
+		var existing *Honor
+		if all, err := svc.HonorsRaw(c.Request.Context()); err == nil {
+			for i := range all {
+				if all[i].ID == id {
+					existing = &all[i]
+					break
+				}
+			}
+		}
+		h := req.toHonor(id, existing)
+		updated, err := svc.UpdateHonor(c.Request.Context(), id, &h)
+		if err != nil {
 			writeAboutErr(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "id": id})
+		c.JSON(http.StatusOK, gin.H{"ok": true, "id": id, "sortOrder": updated.SortOrder})
 	}
 }
 
@@ -427,14 +500,23 @@ type contributorRequest struct {
 	Name         string `json:"name"`
 	Role         string `json:"role"`
 	Contribution string `json:"contribution"`
-	SortOrder    int    `json:"sortOrder"`
+	// SortOrder 用 *int：理由同 honorRequest，PATCH 不传要保留原值。
+	SortOrder *int `json:"sortOrder"`
 }
 
-func (r contributorRequest) toContributor(id int64) Contributor {
-	return Contributor{
+// toContributor 映射成模型；sortOrder 为 nil 时保留 existing 的原值。
+func (r contributorRequest) toContributor(id int64, existing *Contributor) Contributor {
+	p := Contributor{
 		ID: id, Group: r.Group, AvatarURL: r.AvatarURL, Name: r.Name,
-		Role: r.Role, Contribution: r.Contribution, SortOrder: r.SortOrder,
+		Role: r.Role, Contribution: r.Contribution,
 	}
+	switch {
+	case r.SortOrder != nil:
+		p.SortOrder = *r.SortOrder
+	case existing != nil:
+		p.SortOrder = existing.SortOrder
+	}
+	return p
 }
 
 func adminUpdateContributorHandler(svc *Service) gin.HandlerFunc {
@@ -448,11 +530,22 @@ func adminUpdateContributorHandler(svc *Service) gin.HandlerFunc {
 			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "请求体不是合法 JSON：%v", err))
 			return
 		}
-		p := req.toContributor(id)
-		if err := svc.UpdateContributor(c.Request.Context(), id, &p); err != nil {
+		// 先读现有记录，PATCH 未传 sortOrder 时保留原值。
+		var existing *Contributor
+		if all, err := svc.ContributorsRaw(c.Request.Context()); err == nil {
+			for i := range all {
+				if all[i].ID == id {
+					existing = &all[i]
+					break
+				}
+			}
+		}
+		p := req.toContributor(id, existing)
+		updated, err := svc.UpdateContributor(c.Request.Context(), id, &p)
+		if err != nil {
 			writeAboutErr(c, err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"ok": true, "id": id})
+		c.JSON(http.StatusOK, gin.H{"ok": true, "id": id, "sortOrder": updated.SortOrder})
 	}
 }

@@ -253,24 +253,44 @@ func (s *Service) UpdateHistoryItem(ctx context.Context, id int64, r *HistoryRec
 }
 
 // UpdateHonor 更新一条荣誉（含校验）。
-func (s *Service) UpdateHonor(ctx context.Context, id int64, h *Honor) error {
+//
+// 返回更新后的完整记录（含实际生效的 sortOrder），供管理端回显。
+func (s *Service) UpdateHonor(ctx context.Context, id int64, h *Honor) (*Honor, error) {
 	if strings.TrimSpace(h.Title) == "" {
-		return apperr.Errorf(apperr.CodeValidationFailed, "title 不能为空")
+		return nil, apperr.Errorf(apperr.CodeValidationFailed, "title 不能为空")
 	}
 	h.ID = id
-	return s.repo.UpdateHonor(ctx, h)
+	if err := s.repo.UpdateHonor(ctx, h); err != nil {
+		return nil, err
+	}
+	return h, nil
 }
 
-// UpdateContributor 更新一名人员（含校验）。
-func (s *Service) UpdateContributor(ctx context.Context, id int64, p *Contributor) error {
+// UpdateContributor 更新一名人员（含校验）。返回更新后的完整记录。
+func (s *Service) UpdateContributor(ctx context.Context, id int64, p *Contributor) (*Contributor, error) {
 	if strings.TrimSpace(p.Name) == "" {
-		return apperr.Errorf(apperr.CodeValidationFailed, "name 不能为空")
+		return nil, apperr.Errorf(apperr.CodeValidationFailed, "name 不能为空")
 	}
 	if err := ValidateGroup(p.Group); err != nil {
-		return err
+		return nil, err
 	}
 	p.ID = id
-	return s.repo.UpdateContributor(ctx, p)
+	if err := s.repo.UpdateContributor(ctx, p); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// HonorsRaw 返回全部荣誉的原始记录（含 SortOrder），供管理端读取现有排序。
+//
+// 与 Honors 的区别仅在「给谁看」：Honors 的返回会直接序列化给 App，
+// 而 SortOrder 是 json:"-"，所以 App 侧读不到排序权重；
+// 管理端必须能读到，否则编辑时只能传 0，等于被迫清空排序。
+func (s *Service) HonorsRaw(ctx context.Context) ([]Honor, error) { return s.repo.Honors(ctx) }
+
+// ContributorsRaw 同上。
+func (s *Service) ContributorsRaw(ctx context.Context) ([]Contributor, error) {
+	return s.repo.Contributors(ctx)
 }
 
 // DeleteHistoryItem 删除一条历史记录。
