@@ -50,12 +50,12 @@ const (
 
 // Site 是一条校内网站记录。
 type Site struct {
-	ID          int64
-	Name        string
-	URL         string
-	Description string
-	SortOrder   int
-	Enabled     bool
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	URL         string `json:"url"`
+	Description string `json:"description"`
+	SortOrder   int    `json:"sortOrder"`
+	Enabled     bool   `json:"enabled"`
 }
 
 // Step 是请求链路中的一步：后端按序执行，收集每步的 Set-Cookie。

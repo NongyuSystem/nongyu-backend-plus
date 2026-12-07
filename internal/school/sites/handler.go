@@ -97,13 +97,13 @@ func (r siteRequest) input() SaveInput {
 
 func adminListHandler(svc *Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		items, err := svc.AdminList(c.Request.Context())
+		items, err := svc.AdminListWithSteps(c.Request.Context())
 		if err != nil {
 			apperr.WriteGin(c, err)
 			return
 		}
 		if items == nil {
-			items = []Site{}
+			items = []AdminSiteView{}
 		}
 		c.JSON(http.StatusOK, gin.H{"items": items})
 	}

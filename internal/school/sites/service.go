@@ -195,3 +195,32 @@ func (s *Service) Update(ctx context.Context, id int64, in SaveInput) (*Site, er
 func (s *Service) Delete(ctx context.Context, id int64) error { return s.repo.Delete(ctx, id) }
 
 func (s *Service) AdminList(ctx context.Context) ([]Site, error) { return s.repo.All(ctx) }
+
+// AdminSiteView 是管理端列表的一站：站点字段 + 已配置的请求链路。
+//
+// 客户端要提供完整的 steps 编辑器，必须能「读出原值再编辑」，
+// 所以管理端列表要把 steps 一起下发（App 侧的 /school/sites 仍然只给纯站点数据）。
+type AdminSiteView struct {
+	Site
+	Steps []Step `json:"steps"`
+}
+
+// AdminListWithSteps 返回管理端列表，每个站点带上它的请求链路。
+func (s *Service) AdminListWithSteps(ctx context.Context) ([]AdminSiteView, error) {
+	sites, err := s.repo.All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AdminSiteView, 0, len(sites))
+	for _, site := range sites {
+		steps, err := s.repo.GetSteps(ctx, site.ID)
+		if err != nil {
+			return nil, fmt.Errorf("sites: 读取站点 %d 的请求链路失败：%w", site.ID, err)
+		}
+		if steps == nil {
+			steps = []Step{}
+		}
+		out = append(out, AdminSiteView{Site: site, Steps: steps})
+	}
+	return out, nil
+}
