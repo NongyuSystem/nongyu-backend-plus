@@ -228,15 +228,21 @@ func writeCacheError(c *gin.Context, err error) {
 
 // cacheMiss 组装未命中 recipe。
 //
-// 地址形态由请求头 X-Nongyu-Campus-Network 决定：
+// 地址形态由请求头 X-Nongyu-Campus-Network 决定（见 accessModeOf）：
 //
 //	direct → 直连教务地址 + ASPSESSIONID（后端用已保管 tgt 换；要求后端能到 jiaowu）
-//	vpn    → WebVPN 编码地址，**不下发票**（见下）
+//	vpn    → WebVPN 编码地址，**下发网关票**，分公共/私有两套凭据（见下）
 //
-// 校外形态为什么不下发票：wengine_vpn_ticket 只能在网关**已经登记该会话为已登录**时有效，
-// 那种票只有客户端真实登录网关才会产生（回投链停在 /wui/#/ 的 fragment 上，后端拿不到）。
-// 所以 vpn 形态只下发编码地址，由客户端用自己 WebView 里的网关会话去访问；
-// 客户端没有会话时，网关会 302 到登录页，客户端据此重新登录并自己重试。
+// vpn 形态**会下发 wengine_vpn_ticket**（2026-11-17 的 206cbf1 起，本条注释曾长期
+// 停留在更早的「不下发票」版本，与实现相反，2026-12-07 更正）。票的来源按数据类型分：
+//
+//   - 公共类（IsPublicDataType）：取数账号池里管理员的网关票，见 publicCacheMiss。
+//     所有学生共享同一份账号与同一份全局缓存，不碰学生自己的凭据。
+//   - 私有类：该学生自己交给后端的网关票，见 webvpnCookiesForClient。
+//
+// 两套都必须在**下发前**用换到的 st 回投编码 caslogin 建立网关侧教务会话：
+// 网关上的「已登录教务」状态绑在票上但会被公开页重置，只在交票时预热一次不够，
+// 故每次 miss 都重跑一次幂等的 CAS 三跳（见 webvpnCookiesForClient 的说明）。
 //
 // 换票失败时**仍回 200**，只是 cookies 为空、session=unavailable。
 // 不把 issuer 的错误文本写进响应或日志：那里可能带凭据前缀。
