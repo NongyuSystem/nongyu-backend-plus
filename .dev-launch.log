@@ -1,0 +1,39 @@
+[env] 已读取 .env（载入 37 项，沿用环境已有 0 项）
+
+=== 环境开关 ===
+  APP_ENV              已设置
+  ADDR                 已设置
+  AUTH_KEY             已设置
+  APP_SIGNING_KEYS     已设置
+  DATABASE_URL         已设置
+  REDIS_ADDR           已设置
+  REDIS_PASSWORD       已设置
+  SMTP_HOST            已设置
+  TICKET_KEY           已设置
+
+[start] 启动（go run），日志：D:\IT\program\web-program\nongyu-system\apps\nongyu-backend-plus\.dev-server.log
+[start] 已拉起 pid=11116
+[start] PID 文件记录端口占用者 pid=55004（启动器 pid=11116）
+[start] 装配摘要：
+  {"time":"2026-12-07T09:47:17.8433506+08:00","level":"INFO","msg":"装配完成","addr":":3000","env":"dev","store":"postgres","tickets":"redis","outboundEnforce":true,"outboundDoer":"real","accelEnabled":false,"authEnabled":true,"appSignEnabled":true,"cacheEnabled":true,"identityEnabled":true,"auditEnabled":true,"sessionCacheEnabled":true}
+
+=== 端点探测 (http://127.0.0.1:3000) ===
+  /healthz                     200
+  /status                      401
+  /announcements               401
+  /announcements/latest        401
+  /posts                       401
+  /posts/1                     401
+  /messages                    401
+  /messages/unread-count       401
+  /track/events/summary        401
+  /admin/announcements         401
+
+状态码含义：200=可用；401=需登录（中间件已生效）；403=权限门槛拒；404=该域尚未实现/未挂载。
+? 注意：401 不能证明端点「已实现」——全局鉴权中间件挂在所有路由之前，
+   未注册的路径也会先被它拦成 401。要确认某端点真的注册了，看启动日志的 [GIN-debug] 路由表：
+   Get-Content 'D:\IT\program\web-program\nongyu-system\apps\nongyu-backend-plus\.dev-server.log' | Select-String 'GIN-debug'
+
+[start] 服务在后台运行（pid=55004）。
+        查看日志：Get-Content 'D:\IT\program\web-program\nongyu-system\apps\nongyu-backend-plus\.dev-server.log' -Wait -Tail 30
+        停止服务：.\scripts\dev-start.ps1 -Stop

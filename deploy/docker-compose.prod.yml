@@ -63,4 +63,11 @@ services:
         condition: service_healthy
     ports:
       - "3000:8080"
+    volumes:
+      # 容器运维端点（/admin/ops/containers*）需要。
+      # ⚠️ 安全提示：docker.sock 等价于宿主机 root 权限。后端只用它做
+      # 「列本 compose 容器 / 看日志 / 重启 server」，且有固定白名单；
+      # 但一旦 server 容器被攻破，攻击者就能通过 socket 控制宿主机。
+      # 这是明确的权衡：换来了「在管理台看日志、改 .env 后重启生效」的能力。
+      - /var/run/docker.sock:/var/run/docker.sock:ro
     restart: unless-stopped

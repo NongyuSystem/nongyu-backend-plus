@@ -36,6 +36,7 @@ import (
 	identityuser "nongyu-backend-plus/internal/identity/user"
 	"nongyu-backend-plus/internal/message"
 	"nongyu-backend-plus/internal/ops"
+	"nongyu-backend-plus/internal/ops/dockerops"
 	"nongyu-backend-plus/internal/ops/rtconfig"
 	rtstore "nongyu-backend-plus/internal/ops/rtconfig/store"
 	"nongyu-backend-plus/internal/platform"
@@ -654,6 +655,27 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		}
 		ops.RegisterRuntimeConfig(adminGroup, rtCfg)
 		logger.Info("运行时配置已装配：可热改项见 /admin/ops/runtime-config")
+
+		// ── 容器运维（docker.sock）──────────────────────────────
+		//
+		// 只有 server 容器挂了 /var/run/docker.sock 时才挂这些端点；
+		// 没挂就不注册（404），绝不让管理端误以为能管容器。
+		// docker.sock 等价于宿主机 root，所以 Client 内部有固定容器白名单，
+		// 且唯一写操作是重启 server 自己。
+		dockerClient := dockerops.New("")
+		if dockerClient.Available(context.Background()) {
+			dockerops.Register(adminGroup, dockerClient, func(ctx context.Context, action, result string) {
+				if auditStore != nil {
+					_ = auditStore.Append(ctx, mail.AuditEntry{
+						RequestID: "docker-ops", Action: action, Result: result,
+						OccurredAt: clock.Now(),
+					})
+				}
+			})
+			logger.Info("容器运维端点已装配：状态/日志/重启 server")
+		} else {
+			logger.Warn("容器运维端点未挂载：未检测到 docker.sock（server 容器需挂载 /var/run/docker.sock）")
+		}
 
 		// 配置查看（已脱敏）。只读是刻意的：本仓配置全部来自环境变量，
 		// 改任何一项都要重启进程，在线写配置只会制造「看起来改了其实没改」的故障。
