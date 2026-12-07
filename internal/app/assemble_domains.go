@@ -601,8 +601,24 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		// 否则任何 admin 都能冒充 superuser。
 		if id.userSvc != nil {
 			userAdminSvc := identityuser.NewUserAdminService(id.store, id.store, id.store)
+			// 注入身份证解密能力与敏感访问审计：
+			// 超管查用户详情时会解密完整身份证号（配合警方等合规场景），
+			// 每次解密都记一条 admin_view_pii，否则事后无法追溯谁看过谁的身份证。
+			// 密钥派生与 login 子域一致（同一 TicketKey + ":idcard" 后缀）。
+			userAdminSvc.WithPII(
+				platform.NewAESCipher(cfg.TicketKey+":idcard"),
+				func(action, target string) {
+					if auditStore == nil {
+						return
+					}
+					_ = auditStore.Append(context.Background(), mail.AuditEntry{
+						RequestID: "admin-pii", Action: action, Target: target,
+						Result: "ok", OccurredAt: clock.Now(),
+					})
+				},
+			)
 			identityuser.RegisterUserAdmin(adminGroup, userAdminSvc)
-			logger.Info("管理端用户管理已装配：4 条（列表/详情/改角色/启停）")
+			logger.Info("管理端用户管理已装配：4 条（列表/详情/改角色/启停），超管可查完整档案（含身份证，已记审计）")
 		}
 
 		// ── 运维只读端点 ──────────────────────────────────────────

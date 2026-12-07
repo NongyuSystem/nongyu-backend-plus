@@ -196,11 +196,18 @@ type UserListFilter struct {
 	Limit int
 }
 
-// UserListItem 是管理端列表的一行（用户 + 最小画像字段）。
+// UserListItem 是管理端列表的一行（用户 + 画像摘要字段）。
 type UserListItem struct {
 	User
-	// Name 来自画像；画像不存在时为空串。
-	Name string
+	// 以下来自画像；画像不存在时为空串。
+	//
+	// 列表带上学院/专业/班级/年级：管理端翻页时要能直接认出「哪个学院的谁」，
+	// 否则 50 条得逐个点开看。
+	Name      string
+	College   string
+	Major     string
+	ClassName string
+	Grade     string
 }
 
 // UserAdminRepo 是管理端专有的用户读/写能力。

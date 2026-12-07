@@ -203,7 +203,8 @@ func (s *PGIdentityStore) ListUsers(ctx context.Context, f model.UserListFilter)
 
 	query := fmt.Sprintf(`
 		SELECT u.id, u.student_no, u.role, u.status, u.created_at,
-		       COALESCE(p.name, '')
+		       COALESCE(p.name, ''), COALESCE(p.college, ''),
+		       COALESCE(p.major, ''), COALESCE(p.class_name, ''), COALESCE(p.grade, '')
 		  FROM users u
 		  LEFT JOIN user_profiles p ON p.user_id = u.id
 		 WHERE %s
@@ -220,7 +221,8 @@ func (s *PGIdentityStore) ListUsers(ctx context.Context, f model.UserListFilter)
 	for rows.Next() {
 		var it model.UserListItem
 		var role, status int16
-		if err := rows.Scan(&it.ID, &it.StudentNo, &role, &status, &it.CreatedAt, &it.Name); err != nil {
+		if err := rows.Scan(&it.ID, &it.StudentNo, &role, &status, &it.CreatedAt,
+			&it.Name, &it.College, &it.Major, &it.ClassName, &it.Grade); err != nil {
 			return nil, err
 		}
 		it.Role = model.Role(role)

@@ -126,19 +126,17 @@ func adminGetUserHandler(svc *UserAdminService) gin.HandlerFunc {
 			apperr.WriteGin(c, err)
 			return
 		}
-		// 画像可能不存在（用户刚注册还没同步学校档案），此时只回用户本身。
-		var prof any
-		if svc.profiles != nil {
-			if p, perr := svc.profiles.ByUserID(c.Request.Context(), id); perr == nil {
-				prof = gin.H{
-					"name":      p.Name,
-					"college":   p.College,
-					"major":     p.Major,
-					"className": p.ClassName,
-					"grade":     p.Grade,
-					"nickname":  p.Nickname,
-				}
-			}
+		// 画像按操作者角色分档：普通管理员只见基础档，超管额外见敏感档
+		// （含解密的完整身份证号，用于配合警方等合规场景）。分档与解密都在
+		// service 层做，handler 只负责把 actor 身份传下去。
+		actorID, actorRole, ok := requireActor(c)
+		if !ok {
+			return
+		}
+		prof, perr := svc.ProfileOf(c.Request.Context(), actorID, actorRole, id)
+		if perr != nil {
+			apperr.WriteGin(c, perr)
+			return
 		}
 		c.JSON(http.StatusOK, gin.H{
 			"id":        u.ID,
