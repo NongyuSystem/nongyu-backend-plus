@@ -36,7 +36,9 @@ func newXsgzSvc(t *testing.T, reader *fakeStudentProfile) *user.UserAdminService
 }
 
 func TestFullStudentProfile_SuperUserGetsIt(t *testing.T) {
-	reader := &fakeStudentProfile{profile: map[string]string{"oneCardNo": "123", "dormAddress": "A栋"}}
+	reader := &fakeStudentProfile{profile: &user.StudentProfileView{
+		StudentNo: "202502204", OneCardNo: "123", DormAddress: "A栋",
+	}}
 	var audits []string
 	svc := newXsgzSvc(t, reader)
 	svc.WithPII(platform.NewAESCipher("test-key-32-bytes-minimum-abcdefg!"),
@@ -55,7 +57,7 @@ func TestFullStudentProfile_SuperUserGetsIt(t *testing.T) {
 }
 
 func TestFullStudentProfile_AdminGetsNothing(t *testing.T) {
-	reader := &fakeStudentProfile{profile: "secret"}
+	reader := &fakeStudentProfile{profile: &user.StudentProfileView{StudentNo: "x"}}
 	svc := newXsgzSvc(t, reader)
 
 	got, err := svc.FullStudentProfile(context.Background(), 1, platform.RoleAdmin, "202502204")

@@ -52,6 +52,78 @@ type StudentProfileReader interface {
 // AuditFunc 记一条管理端敏感访问。
 type AuditFunc func(action, target string)
 
+// StudentProfileView 是学籍档案的**接口响应**形态（小写 json tag）。
+//
+// 为什么单独定义而不直接序列化 store 的 StudentProfile：
+//  1. store 结构没有 json tag，会输出 StudentNo 这种大写键名，
+//     与仓库其它 DTO 的小写习惯不一致，客户端只能按大写解析；
+//  2. store 结构带 IDCardSealed []byte，encoding/json 会把密文
+//     base64 后整段下发——密文绝不该离开服务端。
+//
+// 身份证号在这里是**已解密**的明文字段，仅在超管路径填充。
+type StudentProfileView struct {
+	StudentNo string `json:"studentNo"`
+
+	OneCardNo       string `json:"oneCardNo,omitempty"`
+	StudentName     string `json:"studentName,omitempty"`
+	Sex             string `json:"sex,omitempty"`
+	SexName         string `json:"sexName,omitempty"`
+	Nationality     string `json:"nationality,omitempty"`
+	NationalityName string `json:"nationalityName,omitempty"`
+	// 明文身份证号：解密成功才填；失败时由 idCardUnavailable 说明原因。
+	IDCard            string `json:"idCard,omitempty"`
+	IDCardSuffix4     string `json:"idCardSuffix4,omitempty"`
+	IDCardUnavailable string `json:"idCardUnavailable,omitempty"`
+	Birthday          string `json:"birthday,omitempty"`
+	Photo             string `json:"photo,omitempty"`
+	Age               int    `json:"age,omitempty"`
+
+	CollegeNo        string `json:"collegeNo,omitempty"`
+	CollegeName      string `json:"collegeName,omitempty"`
+	SpecialtyNo      string `json:"specialtyNo,omitempty"`
+	SpecialtyName    string `json:"specialtyName,omitempty"`
+	Grade            string `json:"grade,omitempty"`
+	ClassNo          string `json:"classNo,omitempty"`
+	ClassName        string `json:"className,omitempty"`
+	CampusName       string `json:"campusName,omitempty"`
+	DormAddress      string `json:"dormAddress,omitempty"`
+	StudyYears       string `json:"studyYears,omitempty"`
+	InSchoolDate     string `json:"inSchoolDate,omitempty"`
+	StudentStateName string `json:"studentStateName,omitempty"`
+	CurrentStateName string `json:"currentStateName,omitempty"`
+
+	ExamineeNo     string `json:"examineeNo,omitempty"`
+	HighSchool     string `json:"highSchool,omitempty"`
+	SourceLocation string `json:"sourceLocation,omitempty"`
+
+	Email       string `json:"email,omitempty"`
+	MobilePhone string `json:"mobilePhone,omitempty"`
+	Wechat      string `json:"wechat,omitempty"`
+	QQ          string `json:"qq,omitempty"`
+
+	EmergencyContact      string `json:"emergencyContact,omitempty"`
+	EmergencyRelationship string `json:"emergencyRelationship,omitempty"`
+	EmergencyTelephone    string `json:"emergencyTelephone,omitempty"`
+	EmergencyAddress      string `json:"emergencyAddress,omitempty"`
+
+	FamilyAddress       string `json:"familyAddress,omitempty"`
+	FamilyDetailAddress string `json:"familyDetailAddress,omitempty"`
+	FamilyTelephone     string `json:"familyTelephone,omitempty"`
+	FamilyPostalNo      string `json:"familyPostalNo,omitempty"`
+
+	NamePinyin    string `json:"namePinyin,omitempty"`
+	BloodTypeName string `json:"bloodTypeName,omitempty"`
+	Height        string `json:"height,omitempty"`
+	Weight        string `json:"weight,omitempty"`
+	NativePlace   string `json:"nativePlace,omitempty"`
+
+	Nickname  string `json:"nickname,omitempty"`
+	AvatarURL string `json:"avatarUrl,omitempty"`
+
+	SyncedAt  string `json:"syncedAt,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
+}
+
 // WithStudentProfileReader 注入学籍档案读取能力（装配层调用）。
 func (s *UserAdminService) WithStudentProfileReader(r StudentProfileReader) *UserAdminService {
 	s.studentProfile = r
@@ -65,7 +137,7 @@ func (s *UserAdminService) WithStudentProfileReader(r StudentProfileReader) *Use
 // 两者字段部分重叠但来源不同，合在一起给超管才能看全。
 //
 // 返回 (nil, nil) 表示该用户还没同步过学工档案——正常态，前端显示「暂无」即可。
-func (s *UserAdminService) FullStudentProfile(ctx context.Context, actorID int64, actorRole platform.Role, studentNo string) (any, error) {
+func (s *UserAdminService) FullStudentProfile(ctx context.Context, actorID int64, actorRole platform.Role, studentNo string) (*StudentProfileView, error) {
 	if actorRole < platform.RoleSuperUser {
 		// 非超管一律看不到，且不回「有没有档案」——避免用有无来探测账号状态。
 		return nil, nil
@@ -73,18 +145,25 @@ func (s *UserAdminService) FullStudentProfile(ctx context.Context, actorID int64
 	if s.studentProfile == nil {
 		return nil, nil
 	}
-	prof, missing, err := s.studentProfile.FullStudentProfile(ctx, studentNo)
+	raw, missing, err := s.studentProfile.FullStudentProfile(ctx, studentNo)
 	if err != nil {
 		return nil, fmt.Errorf("读取学籍档案失败：%w", err)
 	}
-	if missing || prof == nil {
+	if missing || raw == nil {
 		return nil, nil
+	}
+	// 桥保证返回的是 *StudentProfileView（小写 tag、密文已剥离）。
+	// 类型断言失败说明装配接错了——报错而不是把 any 直接塞进响应，
+	// 否则又会退化成「序列化内部结构」。
+	v, ok := raw.(*StudentProfileView)
+	if !ok {
+		return nil, fmt.Errorf("学籍档案视图类型不符：%T", raw)
 	}
 	// 学籍档案同样含身份证与联系方式，读一次记一条审计。
 	if s.audit != nil {
 		s.audit("admin_view_xsgz", fmt.Sprintf("student:%s actor:%d", studentNo, actorID))
 	}
-	return prof, nil
+	return v, nil
 }
 
 // WithPII 注入解密能力与审计回调（装配层调用）。

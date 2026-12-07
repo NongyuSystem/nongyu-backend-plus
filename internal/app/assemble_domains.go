@@ -617,9 +617,12 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 					})
 				},
 			)
-			// 学籍档案读取：让 /admin/users/:id 能一并返回学校同步的完整档案
-			// （一卡通/宿舍/紧急联系人/家庭地址等），管理端只有一个入口不分流。
-			userAdminSvc.WithStudentProfileReader(bridge.NewStudentProfile(id.store))
+			// 学籍档案读取：让 /admin/users/:id 能一并返回学校同步的完整档案。
+			// 解密密钥与 ProfileOf 用的同一派生（TicketKey + ":idcard"），
+			// store 层只碰密文，明文只在装配层的桥里出现。
+			userAdminSvc.WithStudentProfileReader(
+				bridge.NewStudentProfile(id.store, platform.NewAESCipher(cfg.TicketKey+":idcard")),
+			)
 			identityuser.RegisterUserAdmin(adminGroup, userAdminSvc)
 			logger.Info("管理端用户管理已装配：4 条（列表/详情/改角色/启停），超管可查完整档案（含身份证，已记审计）")
 		}

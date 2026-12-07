@@ -20,7 +20,11 @@ import (
 
 // StudentProfile 是学工完整档案（主表列）。
 //
-// 字段名与接口 JSON 一一对应，避免中间再翻译一层。
+// ⚠️ 这是**内部结构**，不是接口响应。字段全部无 json tag 意味着
+// encoding/json 会输出大写键名，而 IDCardSealed 是 []byte 会被编成
+// base64 整段下发——这两条都属于「直接 c.JSON 它就出事」。
+// 接口响应一律用 identityuser.StudentProfileView（小写 tag、密文不出现），
+// 本结构上的 json:"-" 只是兜底，防止将来有人顺手把它塞进响应。
 type StudentProfile struct {
 	StudentNo string
 
@@ -31,7 +35,8 @@ type StudentProfile struct {
 	Nationality     string // 民族代码
 	NationalityName string // 民族名称
 	// IDCardSealed 是密文；解密由调用方负责（platform 层不持密钥）。
-	IDCardSealed  []byte
+	// json:"-" 是硬约束：密文绝不能出现在任何 HTTP 响应里。
+	IDCardSealed  []byte `json:"-"`
 	IDCardSuffix4 string
 	Birthday      string
 	Photo         string
