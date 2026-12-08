@@ -84,9 +84,9 @@ var deviceHeaders = []RecipeHeader{
 
 // pageRecipes 是 A 组 12 个 dataType 的静态配方表（规格 §6.8 覆盖接口 + §6.3 形状）。
 //
-// path 取自一手契约的 A 组逐条路径，保留上游原样：
+// path 取自一手契约的 A 组逐条路径，**一律是完整路径（以 / 开头）**，客户端 host + path 直接用：
 //   - importCreditDetail 是 /act//credit/...（双斜杠，不得「修正」）；
-//   - reportCardPreview 是相对路径 integrate/v1.0.1/previewReportCard（无 /act/ 前缀）。
+//   - reportCardPreview 上游注解无前导 /，已补 /act/ 成完整路径。
 //
 // 「缺参不编假值」：需要客户端现场产生的参数（page/typeId/flag 等）只给槽位，
 // 不给具体数值（探索笔记 §1.5 的可复用思路）。
@@ -167,7 +167,7 @@ var pageRecipes = map[DataType]Recipe{
 	},
 	DataTypeReportCardPreview: {
 		ID: "secondclass.reportCard.preview", Target: "secondclass",
-		Method: "POST", Path: "integrate/v1.0.1/previewReportCard", // 上游相对路径，无 /act/ 前缀
+		Method: "POST", Path: "/act/integrate/v1.0.1/previewReportCard", // 上游注解无前导 /，已补 /act/ 成完整路径
 		ContentType: "form", Auth: clientAuth,
 		Params: []RecipeParam{
 			{Name: "scoreDisplayFlag", Origin: "optional", Note: "成绩单展示标志"},
@@ -282,7 +282,7 @@ var pageRecipes = map[DataType]Recipe{
 	DataTypeActStatus: {
 		// 主接口取 #10 getActStatusById；#18 getActivityVerifierList 也归到 actStatus。
 		ID: "secondclass.act.getActStatusById", Target: "secondclass",
-		Method: "POST", Path: "actInfo/v1.0.0/getActStatusById",
+		Method: "POST", Path: "/act/actInfo/v1.0.0/getActStatusById",
 		ContentType: "form", Auth: clientAuth,
 		Params: []RecipeParam{{Name: "actId", Required: true, Origin: "client_local", Note: "活动 id，客户端按所选活动填入"}},
 		Fields: []RecipeField{}, Headers: deviceHeaders,
@@ -290,7 +290,7 @@ var pageRecipes = map[DataType]Recipe{
 	DataTypeActEditDetail: {
 		// 主接口取 #15 getActivityEditDetail；#16 getActivityModifyDetail 也归到 actEditDetail。
 		ID: "secondclass.act.getActivityEditDetail", Target: "secondclass",
-		Method: "POST", Path: "activity/v1.0.0/getActivityEditDetail",
+		Method: "POST", Path: "/act/activity/v1.0.0/getActivityEditDetail",
 		ContentType: "form", Auth: clientAuth,
 		Params: []RecipeParam{{Name: "activityId", Required: true, Origin: "client_local", Note: "活动 id，客户端按所选活动填入"}},
 		Fields: []RecipeField{}, Headers: deviceHeaders,
@@ -304,7 +304,7 @@ var pageRecipes = map[DataType]Recipe{
 	},
 	DataTypeGpsRange: {
 		ID: "secondclass.config.getGpsR", Target: "secondclass",
-		Method: "POST", Path: "actInfo/v1.0.0/getGpsR", // #23（一手清单此接口无 @Field）
+		Method: "POST", Path: "/act/actInfo/v1.0.0/getGpsR", // #23（一手清单此接口无 @Field）
 		ContentType: "form", Auth: clientAuth, Params: []RecipeParam{},
 		Fields: []RecipeField{}, Headers: deviceHeaders,
 	},
@@ -320,7 +320,7 @@ var pageRecipes = map[DataType]Recipe{
 	},
 	DataTypeImportMemberResult: {
 		ID: "secondclass.scan.getImportMemberResult", Target: "secondclass",
-		Method: "POST", Path: "scanCode/v1.0.0/getImportMemberResult", // #26
+		Method: "POST", Path: "/act/scanCode/v1.0.0/getImportMemberResult", // #26
 		ContentType: "form", Auth: clientAuth,
 		Params: []RecipeParam{{Name: "uuid", Required: true, Origin: "client_local", Note: "导入批次 uuid，客户端现场产生"}},
 		Fields: []RecipeField{}, Headers: deviceHeaders,
@@ -341,14 +341,14 @@ var pageRecipes = map[DataType]Recipe{
 	},
 	DataTypeUploadFileDetail: {
 		ID: "secondclass.scan.getUploadFileDetail", Target: "secondclass",
-		Method: "POST", Path: "scanCode/v1.0.0/getUploadFileDetail", // #34
+		Method: "POST", Path: "/act/scanCode/v1.0.0/getUploadFileDetail", // #34
 		ContentType: "form", Auth: clientAuth,
 		Params: []RecipeParam{{Name: "activityId", Required: true, Origin: "client_local", Note: "活动 id，客户端按所选活动填入"}},
 		Fields: []RecipeField{}, Headers: deviceHeaders,
 	},
 	DataTypeUploadResult: {
 		ID: "secondclass.scan.getUploadResult", Target: "secondclass",
-		Method: "POST", Path: "scanCode/v1.0.0/getUploadResult", // #35
+		Method: "POST", Path: "/act/scanCode/v1.0.0/getUploadResult", // #35
 		ContentType: "form", Auth: clientAuth,
 		Params: []RecipeParam{{Name: "uuid", Required: true, Origin: "client_local", Note: "上传批次 uuid，客户端现场产生"}},
 		Fields: []RecipeField{}, Headers: deviceHeaders,
@@ -392,14 +392,18 @@ func RecipeFor(dt DataType) (Recipe, bool) {
 // 也没有存值的字段。origin 归属按参数语义：现场值一律 client_local，成绩单展示 flag
 // 这类「客户端可传可不传」的配置项为 optional。
 //
-// path 逐字取自一手清单 ALL_API.md：不带前导 / 的相对路径原样保留（上游 getGsonApi
-// 前缀由客户端拼），双斜杠、大小写拼写（signUpLong / signupLong 两种）一律不「修正」。
+// path 取一手契约的逐条路径，**一律下发完整路径（以 / 开头）**，客户端直接 host + path，
+// 不再由客户端补前缀。上游 APK 里有 16 条 @POST 注解不带前导 /（靠 getGsonApi("/act/")
+// 的 baseUrl 拼），这里统一补成 /act/<注解值>：实测上游只有 /act/ 前缀这一种形态存在，
+// 不补前缀一律 404。
+// 例外是 importCreditDetail 的 /act//credit/…（上游双斜杠），保持原样不「更正」；
+// 大小写拼写（signUpLong / signupLong 两种）同样不「修正」。
 // Steps 全留空：默认单跳，多跳只表达「引用 + 取值路径」、不驱动控制流（§6.7）。
 var writeRecipes = map[string]Recipe{
 	// ---- B 组 13 个写操作 ----
 	"secondclass.activity.signInOrOutByQrCode": {
 		ID: "secondclass.activity.signInOrOutByQrCode", Target: "secondclass",
-		Method: "POST", Path: "activity/v2.0.0/signInOrOut", // 相对路径，上游原样
+		Method: "POST", Path: "/act/activity/v2.0.0/signInOrOut", // 相对路径，上游原样
 		ContentType: "form", Auth: clientAuth,
 		Params: []RecipeParam{
 			{Name: "activityId", Required: true, Origin: "client_local", Note: "活动 id，客户端按用户所选活动填入"},
@@ -420,7 +424,7 @@ var writeRecipes = map[string]Recipe{
 	},
 	"secondclass.member.updateStatus": {
 		ID: "secondclass.member.updateStatus", Target: "secondclass",
-		Method: "POST", Path: "actInfo/v1.0.0/updateActMemberStatus",
+		Method: "POST", Path: "/act/actInfo/v1.0.0/updateActMemberStatus",
 		ContentType: "form", Auth: clientAuth,
 		Params: []RecipeParam{
 			{Name: "actId", Required: true, Origin: "client_local", Note: "活动 id，客户端现场提供"},
@@ -433,7 +437,7 @@ var writeRecipes = map[string]Recipe{
 	},
 	"secondclass.eval.add": {
 		ID: "secondclass.eval.add", Target: "secondclass",
-		Method: "POST", Path: "eval/v1.0.0/addActEval",
+		Method: "POST", Path: "/act/eval/v1.0.0/addActEval",
 		ContentType: "form", Auth: clientAuth,
 		Params: []RecipeParam{
 			{Name: "actId", Required: true, Origin: "client_local", Note: "活动 id，客户端现场提供"},
@@ -462,7 +466,7 @@ var writeRecipes = map[string]Recipe{
 	},
 	"secondclass.activity.updateNoFile": {
 		ID: "secondclass.activity.updateNoFile", Target: "secondclass",
-		Method: "POST", Path: "activity/v1.0.0/updateActivity", // 表单版（updateActivityNoFile）
+		Method: "POST", Path: "/act/activity/v1.0.0/updateActivity", // 表单版（updateActivityNoFile）
 		ContentType: "form", Auth: clientAuth,
 		Params: []RecipeParam{
 			{Name: "actId", Required: true, Origin: "client_local", Note: "活动 id，客户端现场提供"},
@@ -493,7 +497,7 @@ var writeRecipes = map[string]Recipe{
 	},
 	"secondclass.activity.updateWithFile": {
 		ID: "secondclass.activity.updateWithFile", Target: "secondclass",
-		Method: "POST", Path: "activity/v1.0.0/updateActivity", // multipart 版（updateActivity / PartMap+Part）
+		Method: "POST", Path: "/act/activity/v1.0.0/updateActivity", // multipart 版（updateActivity / PartMap+Part）
 		ContentType: "multipart", Auth: clientAuth,
 		Params: []RecipeParam{
 			{Name: "actId", Required: true, Origin: "client_local", Note: "活动 id，multipart 文本 part，客户端现场提供"},
@@ -505,7 +509,7 @@ var writeRecipes = map[string]Recipe{
 	},
 	"secondclass.activity.save": {
 		ID: "secondclass.activity.save", Target: "secondclass",
-		Method: "POST", Path: "actInfo/v1.0.0/saveActivity",
+		Method: "POST", Path: "/act/actInfo/v1.0.0/saveActivity",
 		ContentType: "multipart", Auth: clientAuth,
 		Params: []RecipeParam{}, // PartMap 文本 part 的键由客户端现场决定，后端不编假字段名
 		Fields: []RecipeField{
@@ -515,7 +519,7 @@ var writeRecipes = map[string]Recipe{
 	},
 	"secondclass.collect.update": {
 		ID: "secondclass.collect.update", Target: "secondclass",
-		Method: "POST", Path: "activity/v1.0.0/updateActivityCollect",
+		Method: "POST", Path: "/act/activity/v1.0.0/updateActivityCollect",
 		ContentType: "form", Auth: clientAuth,
 		Params: []RecipeParam{
 			{Name: "activityId", Required: true, Origin: "client_local", Note: "活动 id，客户端现场提供"},
@@ -543,7 +547,7 @@ var writeRecipes = map[string]Recipe{
 	},
 	"secondclass.trivia.add": {
 		ID: "secondclass.trivia.add", Target: "secondclass",
-		Method: "POST", Path: "tidbit/v1.0.0/addTrivia",
+		Method: "POST", Path: "/act/tidbit/v1.0.0/addTrivia",
 		ContentType: "multipart", Auth: clientAuth,
 		Params: []RecipeParam{}, // PartMap 文本 part 的键由客户端现场决定，后端不编假字段名
 		Fields: []RecipeField{
@@ -553,7 +557,7 @@ var writeRecipes = map[string]Recipe{
 	},
 	"secondclass.trivia.delete": {
 		ID: "secondclass.trivia.delete", Target: "secondclass",
-		Method: "POST", Path: "tidbit/v1.0.0/deleteTidbit",
+		Method: "POST", Path: "/act/tidbit/v1.0.0/deleteTidbit",
 		ContentType: "form", Auth: clientAuth,
 		Params: []RecipeParam{
 			{Name: "tidbitId", Required: true, Origin: "client_local", Note: "花絮 id，客户端现场提供"},

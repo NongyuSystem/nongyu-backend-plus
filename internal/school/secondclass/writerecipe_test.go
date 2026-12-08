@@ -28,21 +28,21 @@ var writeRecipeIDs = []string{
 }
 
 // writeRecipePaths 是 14 条上游路径的逐字期望值（来自 ALL_API.md A#13 / B 组）。
-// 相对路径不带前导 / 的，一律原样保留，绝不补前缀、绝不规整斜杠。
+// 上游注解不带前导 / 的，一律补成 /act/<注解值>——下发的是**完整路径**，客户端不再补前缀。
 var writeRecipePaths = map[string]string{
-	"secondclass.activity.signInOrOutByQrCode": "activity/v2.0.0/signInOrOut",
+	"secondclass.activity.signInOrOutByQrCode": "/act/activity/v2.0.0/signInOrOut",
 	"secondclass.activity.signInOrOut":         "/act/actInfo/v1.0.0/signInOrOut",
-	"secondclass.member.updateStatus":          "actInfo/v1.0.0/updateActMemberStatus",
-	"secondclass.eval.add":                     "eval/v1.0.0/addActEval",
+	"secondclass.member.updateStatus":          "/act/actInfo/v1.0.0/updateActMemberStatus",
+	"secondclass.eval.add":                     "/act/eval/v1.0.0/addActEval",
 	"secondclass.activity.edit":                "/act/activity/v1.0.0/ActivityEdit",
-	"secondclass.activity.updateNoFile":        "activity/v1.0.0/updateActivity",
-	"secondclass.activity.updateWithFile":      "activity/v1.0.0/updateActivity",
-	"secondclass.activity.save":                "actInfo/v1.0.0/saveActivity",
-	"secondclass.collect.update":               "activity/v1.0.0/updateActivityCollect",
+	"secondclass.activity.updateNoFile":        "/act/activity/v1.0.0/updateActivity",
+	"secondclass.activity.updateWithFile":      "/act/activity/v1.0.0/updateActivity",
+	"secondclass.activity.save":                "/act/actInfo/v1.0.0/saveActivity",
+	"secondclass.collect.update":               "/act/activity/v1.0.0/updateActivityCollect",
 	"secondclass.collect.removeAll":            "/act/actInfo/v1.0.0/removeAllMyCollectActivity",
 	"secondclass.file.saveInfo":                "/act/scanCode/v1.0.0/saveActivityFileInfo",
-	"secondclass.trivia.add":                   "tidbit/v1.0.0/addTrivia",
-	"secondclass.trivia.delete":                "tidbit/v1.0.0/deleteTidbit",
+	"secondclass.trivia.add":                   "/act/tidbit/v1.0.0/addTrivia",
+	"secondclass.trivia.delete":                "/act/tidbit/v1.0.0/deleteTidbit",
 	"secondclass.reportCard.saveSetting":       "/act/integrate/v1.0.0/saveReportCardSetting",
 }
 
@@ -295,7 +295,7 @@ func TestWriteRecipes_DeviceHeaders(t *testing.T) {
 	}
 }
 
-// 票面验收：上游路径原样保留；含双斜杠的 /act//credit/… 读配方不得被「修正」。
+// 票面验收：下发路径一律完整（以 / 开头），且双斜杠的 /act//credit/… 读配方不得被「修正」。
 func TestWriteRecipes_PathsPreservedVerbatim(t *testing.T) {
 	for id, want := range writeRecipePaths {
 		r, ok := RecipeForID(id)
@@ -306,7 +306,11 @@ func TestWriteRecipes_PathsPreservedVerbatim(t *testing.T) {
 		if r.Path != want {
 			t.Errorf("%q 路径被改写：应为 %q，实际 %q", id, want, r.Path)
 		}
-		if strings.Contains(r.Path, "//") {
+		// 客户端直接 host + path，任何非 /act/ 开头的相对路径都会 404。
+		if !strings.HasPrefix(r.Path, "/act/") && r.Path != "/act//credit/v1.0.0/getImportCreditDetail" {
+			t.Errorf("%q 路径 %q 不是以 /act/ 开头的完整路径", id, r.Path)
+		}
+		if strings.Contains(r.Path, "//") && r.Path != "/act//credit/v1.0.0/getImportCreditDetail" {
 			t.Errorf("%q 路径 %q 意外出现双斜杠（请核对上游）", id, r.Path)
 		}
 	}
