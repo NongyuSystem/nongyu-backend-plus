@@ -11,15 +11,23 @@ import (
 	"strconv"
 )
 
-// Recipe 是一条请求配方（规格 §6.3 的七/八字段）。
+// Recipe 是一条请求配方（规格 §6.3 的字段集）。
 //
 // 字段名与 JSON 形状直接对应 §6.3，外加 §6.4 参数槽位、§6.5 文件字段、
 // §6.6 必需请求头、§6.7 多跳 steps。相对教务侧**不含** parser/cookies/session：
 // 二课是 JSON API、凭据在 header、后端不建会话（探索笔记「不要照抄」第 1 条）。
+//
+// URL 与 Path 同时下发（与教务 address 同形）：
+//   - URL 是完整可请求地址，客户端直接用它，不必知道 host；
+//   - Path 保留，供需要按上游原样做日志/审计/对账的调用方参考。
+//
+// 两个字段都由 RecipeFor / RecipeForID 在查表时填，配方表内部只写 Path，
+// 避免同一地址在两处各写一遍而漂移。
 type Recipe struct {
 	ID          string         `json:"id"`
 	Target      string         `json:"target"`
 	Method      string         `json:"method"`
+	URL         string         `json:"url"`
 	Path        string         `json:"path"`
 	ContentType string         `json:"contentType"`
 	Auth        RecipeAuth     `json:"auth"`
@@ -375,10 +383,34 @@ var pageRecipes = map[DataType]Recipe{
 	},
 }
 
+// BaseURL 是二课平台的公网入口（无尾斜杠）。
+//
+// 后端零出站、不持凭据，但这不等于「不知道对方在哪」——基址是公开常量，
+// 写在这里是为了把 path → 完整 URL 的拼接收在服务端一处，客户端不必认识 host
+// （与教务 address 由后端产出完整地址同形）。
+const BaseURL = "https://jk.sicau.edu.cn"
+
+// absoluteURL 把配方里的 Path 拼成完整可请求地址。
+//
+// Path 恒以 / 开头（配方表已统一），直接接即可，不存在需要补前缀的分支。
+func absoluteURL(path string) string {
+	if path == "" {
+		return ""
+	}
+	return BaseURL + path
+}
+
 // RecipeFor 按 dataType 取配方。未知类型返回 false（调用方绝不能把 :dataType 拼进别的键）。
+//
+// 返回前填好 URL：配方表只维护 Path，完整地址在查表时统一生成，
+// 避免同一地址在表里表外写两遍而漂移。
 func RecipeFor(dt DataType) (Recipe, bool) {
 	r, ok := pageRecipes[dt]
-	return r, ok
+	if !ok {
+		return Recipe{}, false
+	}
+	r.URL = absoluteURL(r.Path)
+	return r, true
 }
 
 // writeRecipes 是写类 14 个动作的静态配方表（#75；决策-二课写类配方契约.md §二）。
@@ -590,9 +622,15 @@ var writeRecipes = map[string]Recipe{
 //
 // 这是纯白名单查表：未知 id 返回 false，调用方据此回 400；绝不把用户输入的
 // recipeId 拼进任何路径、键或出站 URL（后端零出站，规格 §3.3 / §6.8）。
+//
+// 与 RecipeFor 一样，返回前填好 URL。
 func RecipeForID(recipeID string) (Recipe, bool) {
 	r, ok := writeRecipes[recipeID]
-	return r, ok
+	if !ok {
+		return Recipe{}, false
+	}
+	r.URL = absoluteURL(r.Path)
+	return r, true
 }
 
 // parseUpstreamCode 解析二课响应信封里的 code。

@@ -254,9 +254,10 @@
 | 字段 | 说明 |
 | --- | --- |
 | `id` | 稳定标识，形如 `secondclass.<资源>.<动作>`。**客户端按 id 要配方，不按 URL**——这样后端能改路径而不破坏客户端 |
-| `target` | 逻辑目标名，固定 `secondclass`。**调用方永不传 host** |
+| `target` | 逻辑目标名，固定 `secondclass`。**调用方永不传 host**——host 已烘进 `url`，客户端只认 `url` |
 | `method` | `GET` / `POST`（二课写操作全是 POST） |
-| `path` | 二课端点路径，**一律是完整路径（以 `/` 开头）**，客户端 `host + path` 直接拼，不再补任何前缀。上游 APK 里有 16 条 `@POST` 注解不带前导 `/`（靠 `getGsonApi("/act/")` 的 baseUrl 拼），下发前已统一补成 `/act/<注解值>`——实测上游只有 `/act/` 这一种前缀形态，不补则 404。**部分路径含双斜杠**（如 `/act//credit/…`），属上游原样，不得「修正」 |
+| `url` | **完整可请求地址**（如 `https://jk.sicau.edu.cn/act/credit/v1.0.0/getSecondActivityCredit`）。客户端直接用它发起请求，**不必认识 host**——与教务侧 `address` 同形。由 `path` 在查表时拼好，表里不重复维护 |
+| `path` | 二课端点路径，**一律是完整路径（以 `/` 开头）**。只在需要按上游原样做日志/对账时使用。上游 APK 里有 16 条 `@POST` 注解不带前导 `/`（靠 `getGsonApi("/act/")` 的 baseUrl 拼），下发前已统一补成 `/act/<注解值>`——实测上游只有 `/act/` 这一种前缀形态，不补则 404。**部分路径含双斜杠**（如 `/act//credit/…`），属上游原样，不得「修正」 |
 | `contentType` | `form` / `multipart` / `none` |
 | `auth` | 凭据放哪、叫什么、谁提供。`from: "client"` 表示客户端持有 |
 | `params` | 参数槽位数组 |

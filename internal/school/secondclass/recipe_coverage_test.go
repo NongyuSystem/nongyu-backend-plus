@@ -2,6 +2,7 @@ package secondclass
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -60,6 +61,13 @@ func TestRecipeCoverage_EveryKnownDataTypeHasCompleteRecipe(t *testing.T) {
 		if r.Path == "" {
 			t.Errorf("%q 配方 path 为空", dt)
 		}
+		// URL 是客户端真正拿去请求的地址：必须完整、以 BaseURL 开头、且与 path 一致。
+		if r.URL == "" {
+			t.Errorf("%q 配方 url 为空（客户端拿不到可请求地址）", dt)
+		}
+		if want := BaseURL + r.Path; r.URL != want {
+			t.Errorf("%q 配方 url = %q，应为 %q", dt, r.URL, want)
+		}
 		if seen[r.ID] {
 			t.Errorf("读配方 id 重复: %q（dataType %q）", r.ID, dt)
 		}
@@ -105,7 +113,14 @@ func TestRecipeCoverage_BGroupCacheMissDeliversCompleteRecipe(t *testing.T) {
 			t.Errorf("%q cache_miss 下发空配方 id（客户端拿不到配方标识）", dt)
 		}
 		if path == "" {
-			t.Errorf("%q cache_miss 下发空配方 path（客户端拿不到请求地址）", dt)
+			t.Errorf("%q cache_miss 下发空配方 path", dt)
+		}
+		// url 是客户端真正拿去请求的完整地址，必须是以 BaseURL 开头的绝对 URL。
+		url, _ := recipe["url"].(string)
+		if url == "" {
+			t.Errorf("%q cache_miss 下发空配方 url（客户端拿不到可请求地址）", dt)
+		} else if !strings.HasPrefix(url, BaseURL+"/") {
+			t.Errorf("%q cache_miss 配方 url 不是以 %s 开头的绝对地址: %q", dt, BaseURL, url)
 		}
 		if recipe["target"] != "secondclass" {
 			t.Errorf("%q cache_miss 配方 target 应为 secondclass，实际 %v", dt, recipe["target"])

@@ -143,7 +143,7 @@ func TestWriteRecipes_ContractFieldsAndAuth(t *testing.T) {
 		if err := json.Unmarshal(raw, &obj); err != nil {
 			t.Fatalf("%q 不是 JSON 对象: %v", id, err)
 		}
-		for _, k := range []string{"id", "target", "method", "path", "contentType", "auth", "params", "fields", "headers"} {
+		for _, k := range []string{"id", "target", "method", "url", "path", "contentType", "auth", "params", "fields", "headers"} {
 			if _, ok := obj[k]; !ok {
 				t.Errorf("%q 配方缺字段 %q", id, k)
 			}
