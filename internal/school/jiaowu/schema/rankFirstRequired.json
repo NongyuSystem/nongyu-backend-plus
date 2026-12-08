@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rankFirstRequired payload",
+  "description": "初修必修加权排名（zytong_cx.asp）。12 列，比 rank 多出 status 后面的 studyDuration（学制），且列序是 序/校区/系别/专业/年级/学号/姓名/班级/成绩/排名/在读情况/学制。",
+  "type": "object",
+  "required": ["payload", "schemaVersion"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "success": { "type": "boolean" },
+    "fetchedAt": { "type": "string" },
+    "payload": {
+      "type": ["object", "null"],
+      "required": ["studentId", "name"],
+      "properties": {
+        "index": { "type": "string" },
+        "campus": { "type": "string" },
+        "college": { "type": "string" },
+        "major": { "type": "string" },
+        "grade": { "type": "string" },
+        "studentId": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "className": { "type": "string" },
+        "weightedScore": { "type": "string" },
+        "majorRank": { "type": "string" },
+        "status": { "type": "string" },
+        "studyDuration": { "type": "string" }
+      }
+    }
+  }
+}

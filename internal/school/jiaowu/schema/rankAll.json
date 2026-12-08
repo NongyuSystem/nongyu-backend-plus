@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "rankAll payload",
+  "description": "全部成绩加权排名（zytongall.asp）。10 列，**列序与 rank/rankFirstRequired 都不同**：班级在第 5 位、年级在第 7 位（rank 里班级在第 8 位、年级在第 5 位），故各自独立 schema，不共用下标映射。",
+  "type": "object",
+  "required": ["payload", "schemaVersion"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "success": { "type": "boolean" },
+    "fetchedAt": { "type": "string" },
+    "payload": {
+      "type": ["object", "null"],
+      "required": ["studentId", "name"],
+      "properties": {
+        "index": { "type": "string" },
+        "campus": { "type": "string" },
+        "college": { "type": "string" },
+        "major": { "type": "string" },
+        "className": { "type": "string" },
+        "studentId": { "type": "string", "minLength": 1 },
+        "grade": { "type": "string" },
+        "name": { "type": "string", "minLength": 1 },
+        "weightedScore": { "type": "string" },
+        "majorRank": { "type": "string" }
+      }
+    }
+  }
+}

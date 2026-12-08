@@ -79,10 +79,18 @@ func NewSchemaValidator() (*SchemaValidator, error) {
 		v.schemas[dt] = sch
 	}
 
-	// 每个受控类型都必须有 schema：漏一份就意味着这类回传永远不会被校验。
+	// 走缓存的受控类型都必须有 schema：漏一份就意味着这类回传永远不会被校验。
+	//
+	// 但**不是所有 dataType 都走缓存**：评教（evaluation / evaluationSubmit）是
+	// 「只给地址、客户端自己发请求」的类型，从来不经回传通道，自然不需要 schema。
+	// 若把它们也要求进来，启动会直接失败（2026-12-08 补齐 KnownDataTypes 时踩到）。
+	// 判据用 TTL 而不是手写例外表：ttlNone 就是「不缓存」的统一定义。
 	missing := make([]string, 0)
 	for _, dt := range KnownDataTypes() {
-		if _, ok := v.schemas[dt]; !ok {
+		if _, ok := v.schemas[dt]; ok {
+			continue
+		}
+		if IsCachedDataType(dt) {
 			missing = append(missing, string(dt))
 		}
 	}

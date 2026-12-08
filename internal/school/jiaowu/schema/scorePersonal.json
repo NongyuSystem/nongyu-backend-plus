@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "scorePersonal payload",
+  "description": "个人成绩单（bchengjike.asp）。这一页结构特殊：一行 12 格是「左右两栏并排」的两条记录，解析器必须每 6 格拆一条。payload 分两块：student 是页首信息块，courses 是拆开后的课程记录。",
+  "type": "object",
+  "required": ["payload", "schemaVersion"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "success": { "type": "boolean" },
+    "fetchedAt": { "type": "string" },
+    "payload": {
+      "type": "object",
+      "required": ["courses"],
+      "properties": {
+        "student": {
+          "type": "object",
+          "properties": {
+            "studentId": { "type": "string" },
+            "name": { "type": "string" },
+            "gender": { "type": "string" },
+            "birthday": { "type": "string" },
+            "nation": { "type": "string" },
+            "college": { "type": "string" },
+            "major": { "type": "string" },
+            "educationLevel": { "type": "string" },
+            "enrollmentDate": { "type": "string" },
+            "className": { "type": "string" },
+            "studyDuration": { "type": "string" }
+          }
+        },
+        "courses": {
+          "type": "array",
+          "maxItems": 2000,
+          "items": {
+            "type": "object",
+            "required": ["courseName"],
+            "properties": {
+              "index": { "type": "string" },
+              "courseName": { "type": "string", "minLength": 1 },
+              "score": { "type": "string" },
+              "credit": { "type": "string" },
+              "courseType": { "type": "string" },
+              "note": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

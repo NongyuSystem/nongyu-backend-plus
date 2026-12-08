@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "scoreInnovation payload",
+  "description": "创新创业折算成绩（shsj_cj.asp）。14 列表头。本账号分值与成绩为空（尚未有折算记录），故 score 允许空串。",
+  "type": "object",
+  "required": ["payload", "schemaVersion"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "success": { "type": "boolean" },
+    "fetchedAt": { "type": "string" },
+    "payload": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "required": ["courseName"],
+        "properties": {
+          "index": { "type": "string" },
+          "campus": { "type": "string" },
+          "studentId": { "type": "string" },
+          "name": { "type": "string" },
+          "gender": { "type": "string" },
+          "college": { "type": "string" },
+          "major": { "type": "string" },
+          "className": { "type": "string" },
+          "grade": { "type": "string" },
+          "courseName": { "type": "string", "minLength": 1 },
+          "value": { "type": "string" },
+          "score": { "type": "string" },
+          "educationLevel": { "type": "string" },
+          "valueDetail": { "type": "string" }
+        }
+      }
+    }
+  }
+}

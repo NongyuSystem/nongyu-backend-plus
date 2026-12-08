@@ -109,7 +109,7 @@ var dataTypeSpecs = map[DataType]dataTypeSpec{
 	// 排名是单对象、成绩单是两栏记录数组）。
 	DataTypeScoreValidCredit:  {ttl: ttlStable, shape: shapeArray},
 	DataTypeScoreInnovation:   {ttl: ttlStable, shape: shapeArray},
-	DataTypeScorePersonal:     {ttl: ttlStable, shape: shapeArray},
+	DataTypeScorePersonal:     {ttl: ttlStable, shape: shapeObject},
 	DataTypeRankAll:           {ttl: ttlStable, shape: shapeObject},
 	DataTypeRankFirstRequired: {ttl: ttlStable, shape: shapeObject},
 	// 评教：不缓存（ttlNone）。shape 记 object 是因为它下发的不是业务数据，
@@ -147,16 +147,53 @@ func (d DataType) Shape() dataShape {
 	return shapeArray
 }
 
-// KnownDataTypes 返回全部合法类型名（按声明顺序无关，仅供测试与文档核对）。
+// IsCachedDataType 判断某类型是否走缓存（因而需要回传 schema）。
+//
+// 判据是 TTL：ttlNone 即「不缓存」。目前只有评教两个类型属于此类——
+// 它们只下发地址、由客户端自己发请求，从不经回传通道。
+//
+// 为什么不手写例外表：例外表会随类型增加而漏，而 TTL 是本来就有的单一事实源。
+func IsCachedDataType(d DataType) bool {
+	spec, ok := dataTypeSpecs[d]
+	if !ok {
+		return false
+	}
+	return spec.ttl > 0
+}
+
+// KnownDataTypes 返回全部合法类型名。
+//
+// 以前这里是手写的 15 个常量清单，加新类型时容易漏同步——2026-12-08 补成绩
+// 五范围时就真漏了：配方与 schema 都加好了，但 `ParseDataType` 走的是本函数，
+// 新类型仍被判为未知，整条链路静默失效（被 TestSchemaValidator_AllDataTypesCompiled 抓到）。
+// 所以改为**以 dataTypeSpecs 为准**，手写清单只负责顺序，遗漏项兜底追加。
 func KnownDataTypes() []DataType {
-	all := make([]DataType, 0, len(dataTypeSpecs))
-	for _, d := range []DataType{
+	ordered := []DataType{
 		DataTypeCourse, DataTypeScore, DataTypeExam, DataTypeProgress, DataTypeRank,
 		DataTypePlan, DataTypePersonal, DataTypeNotice, DataTypeTeachingNotice,
 		DataTypeCompetition, DataTypeClassroomInfo, DataTypeTeacherInfo,
 		DataTypeTeacherCourse, DataTypeClassroomCourse, DataTypeKaike,
-	} {
-		all = append(all, d)
+		// 成绩扩展范围（2026-12-08 实测抓取）
+		DataTypeScoreValidCredit, DataTypeScoreInnovation, DataTypeScorePersonal,
+		DataTypeRankAll, DataTypeRankFirstRequired,
+		// 评教（2026-11-23）
+		DataTypeEvaluation, DataTypeEvaluationSubmit,
+	}
+
+	seen := make(map[DataType]bool, len(dataTypeSpecs))
+	all := make([]DataType, 0, len(dataTypeSpecs))
+	for _, d := range ordered {
+		if _, ok := dataTypeSpecs[d]; ok && !seen[d] {
+			seen[d] = true
+			all = append(all, d)
+		}
+	}
+	// 兜底：specs 里有但清单漏掉的，追加在末尾。
+	// 新增 dataType 只会「顺序不佳」，不会「路由不认」。
+	for d := range dataTypeSpecs {
+		if !seen[d] {
+			all = append(all, d)
+		}
 	}
 	return all
 }

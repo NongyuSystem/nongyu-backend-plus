@@ -170,8 +170,8 @@ var dataTypeSpecs = map[DataType]dataTypeSpec{
 	DataTypeActEvaluateTagDict: {ttl: ttlLong, shape: shapeArray, shared: true},
 	DataTypeActGroupDict:       {ttl: ttlLong, shape: shapeArray, shared: true},
 	DataTypeSchoolGroupDict:    {ttl: ttlLong, shape: shapeArray, shared: true},
-	DataTypeCollegeClassInfo:   {ttl: ttlLong, shape: shapeObject, shared: true}, // 学院班级字典
-	DataTypeFirstReviewPerson:  {ttl: ttlLong, shape: shapeArray, shared: true},  // 初审人名单
+	DataTypeCollegeClassInfo:   {ttl: ttlLong, shape: shapeObject, shared: true},  // 学院班级字典
+	DataTypeFirstReviewPerson:  {ttl: ttlLong, shape: shapeArray, shared: true},   // 初审人名单
 	DataTypeGpsRange:           {ttl: ttlLong, shape: shapeArray, shared: true},   // GPS 半径配置
 	DataTypeImportMemberResult: {ttl: ttlLong, shape: shapeObject, shared: false}, // 本人导入批次结果
 	DataTypeSchoolLogo:         {ttl: ttlLong, shape: shapeObject, shared: true},

@@ -7,10 +7,12 @@ import (
 	"time"
 )
 
-// TestSchemaValidator_AllDataTypesCompiled 确认 15 个受控类型都装载了 schema。
+// TestSchemaValidator_AllDataTypesCompiled 确认所有**走缓存**的类型都装载了 schema。
 //
 // 这是启动期 fail-fast 的验证：漏一份 schema 就意味着那类回传永远不会被校验，
 // 而它不会有任何运行时症状——只有本用例能发现。
+//
+// 评教（evaluation/evaluationSubmit）不走缓存，本来就没有 schema，故排除。
 func TestSchemaValidator_AllDataTypesCompiled(t *testing.T) {
 	v, err := NewSchemaValidator()
 	if err != nil {
@@ -18,9 +20,15 @@ func TestSchemaValidator_AllDataTypesCompiled(t *testing.T) {
 	}
 
 	got := v.DataTypes()
-	want := KnownDataTypes()
+
+	want := make([]DataType, 0, len(got))
+	for _, dt := range KnownDataTypes() {
+		if IsCachedDataType(dt) {
+			want = append(want, dt)
+		}
+	}
 	if len(got) != len(want) {
-		t.Fatalf("schema 数量 = %d, 期望 %d", len(got), len(want))
+		t.Fatalf("schema 数量 = %d, 期望 %d（走缓存的类型数）", len(got), len(want))
 	}
 
 	seen := make(map[DataType]bool, len(got))
@@ -75,9 +83,25 @@ var goodSamples = map[DataType]string{
 	DataTypeKaike: `{"schemaVersion":1,"payload":{
 		"semester":"2025-2026-2","courses":[
 			{"index":"1","courseName":"形势与政策","scheduleTime":"1-5,1-6","weekRange":"10-13"}]}}`,
+
+	// —— 成绩扩展范围（2026-12-08 实测抓取，见 docs/tech/契约-教务成绩七范围实测.md）——
+	DataTypeScoreValidCredit: `{"schemaVersion":1,"payload":[
+		{"courseName":"Python语言及应用","score":"94","credit":"2.0","term":"2025-2026-1","valid":"是"}]}`,
+	DataTypeScoreInnovation: `{"schemaVersion":1,"payload":[
+		{"courseName":"创新创业实践","studentId":"202502204","campus":"雅安"}]}`,
+	DataTypeScorePersonal: `{"schemaVersion":1,"payload":{
+		"student":{"studentId":"202502204","name":"张XX","college":"信息工程学院"},
+		"courses":[{"courseName":"Python语言及应用","score":"94","credit":"2.0","courseType":"必修"}]}}`,
+	DataTypeRankAll: `{"schemaVersion":1,"payload":{
+		"studentId":"202502204","name":"张XX","weightedScore":"84.62","majorRank":"174"}}`,
+	DataTypeRankFirstRequired: `{"schemaVersion":1,"payload":{
+		"studentId":"202502204","name":"张XX","weightedScore":"83.7","majorRank":"167","status":"在读"}}`,
 }
 
-// TestValidate_AcceptsGoodSamples 验证 15 类的最小合法体全部通过。
+// TestValidate_AcceptsGoodSamples 验证每个**走缓存**的类型的最小合法体全部通过。
+//
+// 为什么不是遍历 KnownDataTypes：评教两个类型不走缓存、没有 schema 也不需要样例，
+// 遍历全体会让测试因为「本就不该有 schema 的类型」失败。
 func TestValidate_AcceptsGoodSamples(t *testing.T) {
 	v, err := NewSchemaValidator()
 	if err != nil {
@@ -85,6 +109,9 @@ func TestValidate_AcceptsGoodSamples(t *testing.T) {
 	}
 
 	for _, dt := range KnownDataTypes() {
+		if !IsCachedDataType(dt) {
+			continue // 评教等不缓存类型没有回传体
+		}
 		sample, ok := goodSamples[dt]
 		if !ok {
 			t.Errorf("dataType %q 缺少好样例，无法验证其 schema 是否可接受最小合法体", dt)

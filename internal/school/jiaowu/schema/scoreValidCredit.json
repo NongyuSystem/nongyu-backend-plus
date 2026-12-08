@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "scoreValidCredit payload",
+  "description": "有效学分成绩（sear_ch_xf.asp）。表头与 score 完全一致（18 列），但只含「有效=是」的课程——实测 25 条 vs 24 条，差集是无效学分课。故独立成类型，不与 score 合并。",
+  "type": "object",
+  "required": ["payload", "schemaVersion"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "success": { "type": "boolean" },
+    "fetchedAt": { "type": "string" },
+    "payload": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "required": ["courseName", "score"],
+        "properties": {
+          "index": { "type": "string" },
+          "name": { "type": "string" },
+          "className": { "type": "string" },
+          "grade": { "type": "string" },
+          "courseName": { "type": "string", "minLength": 1 },
+          "teacher": { "type": "string" },
+          "courseType": { "type": "string" },
+          "credit": { "type": "string" },
+          "scoreType": { "type": "string" },
+          "term": { "type": "string" },
+          "score": { "type": "string", "minLength": 1 },
+          "gradePoint": { "type": "string" },
+          "scoreSource": { "type": "string" },
+          "valid": { "type": "string" },
+          "openCourseType": { "type": "string" },
+          "zongceCourseType": { "type": "string" },
+          "campus": { "type": "string" },
+          "note": { "type": "string" }
+        }
+      }
+    }
+  }
+}
