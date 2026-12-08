@@ -9,10 +9,24 @@
     "fetchedAt": { "type": "string" },
     "payload": {
       "type": ["object", "null"],
+      "description": "上游 myReportCard 的 content 体。字段名以 2026-12-08 实测响应为准。",
       "properties": {
-        "totalScore": { "type": "number" },
-        "downloadUrl": { "type": "string" },
-        "viewUrl": { "type": "string" }
+        "totalPerScore": {
+          "type": "string",
+          "description": "综测分数（实测 12.38）。上游给的是字符串，不是 number。"
+        },
+        "totalCreditScore": {
+          "type": "string",
+          "description": "学分分数（实测 42.5）。同上为字符串。"
+        },
+        "classTop": { "type": "integer", "description": "班级排名位次；0 表示上游未给排名" },
+        "classPeopleNum": { "type": "integer", "description": "班级总人数" },
+        "majorTop": { "type": "integer", "description": "专业排名位次；0 表示未给" },
+        "majorPeopleNum": { "type": "integer", "description": "专业总人数" },
+        "gradeTop": { "type": "integer", "description": "年级排名位次；0 表示未给" },
+        "gradePeopleNum": { "type": "integer", "description": "年级总人数" },
+        "schoolTop": { "type": "integer", "description": "全校排名位次；0 表示未给" },
+        "schoolPeopleNum": { "type": "integer", "description": "全校总人数" }
       }
     }
   }
