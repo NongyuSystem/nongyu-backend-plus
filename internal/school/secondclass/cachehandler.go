@@ -223,7 +223,15 @@ func (s *Service) cacheMiss(ctx context.Context, userID string, dt DataType) (ca
 			"dataType", string(dt), "userID", userID)
 		return cacheMissResponse{}, fmt.Errorf("%w: %q", ErrRecipeMissing, dt)
 	}
-	s.audit(ctx, userID, "secondclass.recipe_issue", "ok", string(dt))
+	// 已托管 PU token 时把它注入配方（与配方端点同一处理，见 InjectPUToken）。
+	injected := false
+	recipe, injected = s.InjectPUToken(ctx, userID, recipe)
+
+	result := "ok"
+	if injected {
+		result = "ok_with_token"
+	}
+	s.audit(ctx, userID, "secondclass.recipe_issue", result, string(dt))
 	return cacheMissResponse{
 		Code:    "cache_miss",
 		Message: "没有可用缓存，请按配方取数后自愿回传",

@@ -147,6 +147,47 @@ func (s *Service) PUToken(ctx context.Context, userID string) (string, error) {
 	return tok, nil
 }
 
+// PUAuthHeaderName 是二课平台要求的凭据头名（配方里 auth.name 的同源常量）。
+const PUAuthHeaderName = "x-access-token"
+
+// InjectPUToken 把已托管的 token 作为一条固定 header 注入配方。
+//
+// 为什么这样做（与课程表 / webvpn 同一形态，契约不变）：
+//
+//	jiaowu 的 cache_miss 下发 `cookies: [{name, value}]`，webvpn 在下发地址时
+//	把网关票放进同形数组——**后端把凭据值直接交给客户端**是既有约定。
+//	二课的凭据是 header 而不是 cookie，所以放进 `headers: [{name, value}]`，
+//	用的仍是 RecipeHeader{Name, Value} 这个既有结构，**不新增任何字段**。
+//
+// 返回值 loaded 表示「这次真的填了 token」：
+//   - 没托管 / 已过期：返回原配方、loaded=false，客户端可继续自己带 token
+//     （配方里的 auth 仍写着 from=client，向后兼容）；
+//   - 有 token：返回副本、loaded=true，忽略客户端自带的那一个。
+//
+// 注意：**不修改全局配方表**。配方是编译期共享的静态数据，直接改它会污染
+// 所有用户的响应。这里复制一份再改。
+func (s *Service) InjectPUToken(ctx context.Context, userID string, r Recipe) (Recipe, bool) {
+	tok, err := s.PUToken(ctx, userID)
+	if err != nil || tok == "" {
+		return r, false
+	}
+	out := r
+	// 拷贝切片，避免 append 改到底层数组（recipes 是包级共享变量）。
+	base := make([]RecipeHeader, 0, len(r.Headers)+1)
+	for _, h := range r.Headers {
+		if h.Name == PUAuthHeaderName {
+			continue // 已有同名的静态头就先摘掉，避免重复
+		}
+		base = append(base, h)
+	}
+	out.Headers = append(base, RecipeHeader{Name: PUAuthHeaderName, Value: tok})
+	if out.Auth.Name == PUAuthHeaderName {
+		// 凭据由后端提供，from 相应改成 server，让客户端知道不用自己带。
+		out.Auth.From = "server"
+	}
+	return out, true
+}
+
 // auditPUToken 记一条审计（不记 token 值）。
 //
 // target 传字面量而不是 school.TargetName：那个类型是**出站白名单**

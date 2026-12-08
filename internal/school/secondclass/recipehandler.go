@@ -46,9 +46,18 @@ func recipeGetHandler(svc *Service) gin.HandlerFunc {
 			return
 		}
 
-		// 配方是编译期静态数据，不含任何 token/GPS/扫码时间戳具体值；审计只记
-		// 「谁问了哪个动作的配方」这六字段事实，不记配方体（规格 §3.4 / §3.6）。
-		svc.audit(c.Request.Context(), userID, "secondclass.recipe_issue", "ok", recipeID)
-		c.JSON(http.StatusOK, recipe)
+		// 若该用户已托管 PU token，就把它作为一条固定 header 注入配方
+		// （与课程表下发 cookies、webvpn 下发票同一形态，契约结构不变）。
+		// 没托管时原样返回，客户端可继续自己带 token。
+		out, injected := svc.InjectPUToken(c.Request.Context(), userID, recipe)
+
+		// 配方是编译期静态数据 + 本次注入的凭据；审计只记「谁问了哪个动作的配方」
+		// 与是否下发了凭据，**不记配方体、不记 token 值**（规格 §3.4 / §3.6）。
+		result := "ok"
+		if injected {
+			result = "ok_with_token"
+		}
+		svc.audit(c.Request.Context(), userID, "secondclass.recipe_issue", result, recipeID)
+		c.JSON(http.StatusOK, out)
 	}
 }
