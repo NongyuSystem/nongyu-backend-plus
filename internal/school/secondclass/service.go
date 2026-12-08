@@ -23,6 +23,9 @@ type Service struct {
 	clock      platform.Clock
 	logger     *slog.Logger
 	auditStore mail.AuditStore
+	// puTokens 是 i川农（PU）token 的托管存储。
+	// nil 表示未启用托管（此时 /school/secondclass-session 返回 503）。
+	puTokens PUTokenStore
 }
 
 // Options 是构造 Service 的可选依赖。装配层只填自己有的能力；

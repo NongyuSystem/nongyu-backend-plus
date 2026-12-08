@@ -192,6 +192,21 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 			"cache_configured", infra.cache != nil)
 	}
 
+	// ── i川农（PU）token 托管 ────────────────────────────────────────
+	//
+	// 二课平台要 x-access-token，客户端登录 i川农后拿到它，交给后端保管，
+	// 后端才能代取二课数据。与 /school/webvpn-session 完全同构。
+	//
+	// 只有配了票据存储才挂：否则 POST 会回 503（比 404 更容易被误判成
+	// 「功能坏了」），所以干脆不注册这组路由。
+	if infra.puTokenStore != nil {
+		secondclassSvc.BindPUTokenStore(
+			bridge.NewPUTokenStore(infra.puTokenStore, platform.NewAESCipher(cfg.TicketKey+":putoken")),
+		)
+		secondclass.RegisterPUToken(engine, secondclassSvc)
+		logger.Info("i川农 token 托管已装配：POST/GET/DELETE /school/secondclass-session（token 只进不出）")
+	}
+
 	// ── 身份域路由 ────────────────────────────────────────────────
 	//
 	// 登录/登出走编排层 flow（它负责「登录成功后签发会话」），

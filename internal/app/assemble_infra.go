@@ -25,6 +25,7 @@ type infraDeps struct {
 	tickets       platform.TicketStore // 教务 tgt（只给 TGTManager 用）
 	presenceStore platform.TicketStore // 校内/校外上报状态
 	webvpnStore   platform.TicketStore // 客户端交上来的 wengine_vpn_ticket
+	puTokenStore  platform.TicketStore // 客户端交上来的 i川农 x-access-token
 	closeTickets  func() error
 	cipher        platform.Cipher
 	cache         *platform.RedisCache // 未配置 Redis 时为 nil
@@ -41,11 +42,12 @@ func buildInfra(cfg config.Config, logger *slog.Logger) (infraDeps, error) {
 		return d, err
 	}
 
-	tickets, presenceStore, webvpnStore, closeTickets, err := buildTicketStores(cfg, logger)
+	tickets, presenceStore, webvpnStore, puTokenStore, closeTickets, err := buildTicketStores(cfg, logger)
 	if err != nil {
 		return d, err
 	}
-	d.tickets, d.presenceStore, d.webvpnStore, d.closeTickets = tickets, presenceStore, webvpnStore, closeTickets
+	d.tickets, d.presenceStore, d.webvpnStore, d.puTokenStore = tickets, presenceStore, webvpnStore, puTokenStore
+	d.closeTickets = closeTickets
 
 	// 票据主密钥用的是真实 AES-256-GCM（NewAESCipher 是 NewMockCipher 的真名别名，
 	// 见 #21 M9：骨架期命名误导，装配层新代码一律用 NewAESCipher）。
@@ -93,11 +95,12 @@ func migrateDatabase(cfg config.Config) error {
 //
 // 现在每个用途一个独立实例（Redis 用不同 Prefix 段、内存用独立 map），
 // 从存储层保证「谁也不会写到别人的记录上」，不依赖调用方自觉。
-func buildTicketStores(cfg config.Config, logger *slog.Logger) (tickets, presenceStore, webvpnStore platform.TicketStore, closeAll func() error, err error) {
+func buildTicketStores(cfg config.Config, logger *slog.Logger) (tickets, presenceStore, webvpnStore, puTokenStore platform.TicketStore, closeAll func() error, err error) {
 	if cfg.RedisAddr == "" {
-		// 内存实现：三个独立实例，互不覆盖。
+		// 内存实现：四个独立实例，互不覆盖。
 		logger.Warn("票据存储使用进程内存实现：重启即丢票，仅限本地开发/测试", "hint", "配置 REDIS_ADDR 以启用外置持久")
 		return platform.NewMockTicketStore(),
+			platform.NewMockTicketStore(),
 			platform.NewMockTicketStore(),
 			platform.NewMockTicketStore(),
 			nil, nil
@@ -125,22 +128,30 @@ func buildTicketStores(cfg config.Config, logger *slog.Logger) (tickets, presenc
 
 	tgtStore, e := newStore("tgt")
 	if e != nil {
-		return nil, nil, nil, nil, fmt.Errorf("票据存储（Redis）初始化失败：%w", e)
+		return nil, nil, nil, nil, nil, fmt.Errorf("票据存储（Redis）初始化失败：%w", e)
 	}
 	presenceRedis, e := newStore("presence")
 	if e != nil {
 		_ = tgtStore.Close()
-		return nil, nil, nil, nil, fmt.Errorf("校内状态存储（Redis）初始化失败：%w", e)
+		return nil, nil, nil, nil, nil, fmt.Errorf("校内状态存储（Redis）初始化失败：%w", e)
 	}
 	webvpnRedis, e := newStore("webvpn")
 	if e != nil {
 		_ = tgtStore.Close()
 		_ = presenceRedis.Close()
-		return nil, nil, nil, nil, fmt.Errorf("网关票存储（Redis）初始化失败：%w", e)
+		return nil, nil, nil, nil, nil, fmt.Errorf("网关票存储（Redis）初始化失败：%w", e)
 	}
 
-	return tgtStore, presenceRedis, webvpnRedis, func() error {
-		return errors.Join(tgtStore.Close(), presenceRedis.Close(), webvpnRedis.Close())
+	puTokenRedis, e := newStore("putoken")
+	if e != nil {
+		_ = tgtStore.Close()
+		_ = presenceRedis.Close()
+		_ = webvpnRedis.Close()
+		return nil, nil, nil, nil, nil, fmt.Errorf("PU token 存储（Redis）初始化失败：%w", e)
+	}
+
+	return tgtStore, presenceRedis, webvpnRedis, puTokenRedis, func() error {
+		return errors.Join(tgtStore.Close(), presenceRedis.Close(), webvpnRedis.Close(), puTokenRedis.Close())
 	}, nil
 }
 
