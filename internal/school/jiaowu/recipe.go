@@ -90,6 +90,14 @@ var pageRecipes = map[DataType]pageRecipe{
 	DataTypeTeachingNotice: {path: "/web/web/web/index.asp", parser: "jiaowu-teaching-notice-v1"},
 	DataTypeCompetition:    {path: "/web/web/web/index.asp", parser: "jiaowu-competition-v1"},
 	DataTypeKaike:          {path: "/xuesheng/gongxuan/gongxuan/kai.asp", parser: "jiaowu-kaike-v1"},
+	// —— 成绩扩展范围（2026-12-08 实测，见 docs/tech/契约-教务成绩七范围实测.md）——
+	// 七个范围同在 /xuesheng/chengji/chengji/ 下，纯 GET、无需 query。
+	// score 与 rank 已分别覆盖「全部成绩」与「有效必修加权排名」，不在此重复。
+	DataTypeScoreValidCredit:  {path: "/xuesheng/chengji/chengji/sear_ch_xf.asp", parser: "jiaowu-score-valid-credit-v1"},
+	DataTypeScoreInnovation:   {path: "/xuesheng/chengji/chengji/shsj_cj.asp", parser: "jiaowu-score-innovation-v1"},
+	DataTypeScorePersonal:     {path: "/xuesheng/chengji/chengji/bchengjike.asp", parser: "jiaowu-score-personal-v1"},
+	DataTypeRankAll:           {path: "/xuesheng/chengji/chengji/zytongall.asp", parser: "jiaowu-rank-all-v1"},
+	DataTypeRankFirstRequired: {path: "/xuesheng/chengji/chengji/zytong_cx.asp", parser: "jiaowu-rank-first-required-v1"},
 	DataTypeClassroomInfo: {
 		parser:   "jiaowu-classroom-info-v1",
 		needs:    "教室名关键词（bj）",

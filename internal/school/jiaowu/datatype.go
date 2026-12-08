@@ -31,6 +31,14 @@ const (
 	DataTypeTeacherCourse   DataType = "teacherCourse"   // 教师课表
 	DataTypeClassroomCourse DataType = "classroomCourse" // 教室课表
 	DataTypeKaike           DataType = "kaike"           // 开课目录
+	// —— 成绩扩展范围（2026-12-08 实测抓取，见 docs/tech/契约-教务成绩七范围实测.md）——
+	// 原有 score 已覆盖「全部成绩」(sear_ch_all.asp)、rank 已覆盖「有效必修加权排名」
+	// (zytongbf.asp)。这里只补其余五个，**不重命名旧 id**（不向后兼容纪律）。
+	DataTypeScoreValidCredit  DataType = "scoreValidCredit"  // 有效学分成绩 sear_ch_xf.asp
+	DataTypeScoreInnovation   DataType = "scoreInnovation"   // 创新创业折算成绩 shsj_cj.asp
+	DataTypeScorePersonal     DataType = "scorePersonal"     // 个人成绩单 bchengjike.asp
+	DataTypeRankAll           DataType = "rankAll"           // 全部成绩加权排名 zytongall.asp
+	DataTypeRankFirstRequired DataType = "rankFirstRequired" // 初修必修加权排名 zytong_cx.asp
 	// —— 评教（2026-11-23）——
 	// 与其他 15 类不同，评教**不走缓存**（见 ttlNone 的说明），
 	// 且提交是**写操作**。两者的地址都由后端产出、由客户端自己发请求。
@@ -97,6 +105,13 @@ var dataTypeSpecs = map[DataType]dataTypeSpec{
 	DataTypeTeacherCourse:   {ttl: ttlStable, shape: shapeWrapper},
 	DataTypeClassroomCourse: {ttl: ttlStable, shape: shapeWrapper},
 	DataTypeKaike:           {ttl: ttlStable, shape: shapeWrapper},
+	// 成绩扩展范围：与 score 同为学期级稳定数据，形状按各页实际（课程表是数组、
+	// 排名是单对象、成绩单是两栏记录数组）。
+	DataTypeScoreValidCredit:  {ttl: ttlStable, shape: shapeArray},
+	DataTypeScoreInnovation:   {ttl: ttlStable, shape: shapeArray},
+	DataTypeScorePersonal:     {ttl: ttlStable, shape: shapeArray},
+	DataTypeRankAll:           {ttl: ttlStable, shape: shapeObject},
+	DataTypeRankFirstRequired: {ttl: ttlStable, shape: shapeObject},
 	// 评教：不缓存（ttlNone）。shape 记 object 是因为它下发的不是业务数据，
 	// 而是「地址 + 解析器 + 缺入参说明」这种取数说明。
 	DataTypeEvaluation:       {ttl: ttlNone, shape: shapeObject},
