@@ -183,6 +183,12 @@ func writeCacheError(c *gin.Context, err error) {
 			Code:    "invalid_payload",
 			Message: "回传体超限或形状校验未通过",
 		})
+	case errors.Is(err, ErrPublicCacheReadOnly):
+		// 公共类缓存是全校共享的一份，普通端点不许删（否则任一学生可清空全校缓存）。
+		c.JSON(http.StatusForbidden, errorResponse{
+			Code:    "public_cache_read_only",
+			Message: "公共数据缓存不允许客户端失效，请等待其自然过期",
+		})
 	case errors.Is(err, ErrRefreshTooSoon):
 		c.Header("Retry-After", strconv.Itoa(RefreshRetryAfter()))
 		c.JSON(http.StatusTooManyRequests, errorResponse{

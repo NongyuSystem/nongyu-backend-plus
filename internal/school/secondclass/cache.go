@@ -38,6 +38,9 @@ var (
 	ErrCacheUnavailable = errors.New("secondclass: 缓存层未配置")
 	ErrCacheMiss        = errors.New("secondclass: 缓存未命中")
 	ErrRefreshTooSoon   = errors.New("secondclass: 刷新过于频繁")
+	// ErrPublicCacheReadOnly 表示试图失效一个公共类（全站共享键）的缓存。
+	// 共享键只有一份，任何学生删掉就是清空全校缓存，故一律拒绝。
+	ErrPublicCacheReadOnly = errors.New("secondclass: 公共缓存不允许普通端点失效")
 )
 
 // InvalidPayloadError 表示回传体超限或 schema 不合格（规格 §3.2 的 invalid_payload）。
@@ -67,9 +70,21 @@ type CacheSnapshot struct {
 
 // cacheDataKey 返回 dataType 数据在缓存层的键（不含 platform 的全局前缀与 cache: 段）。
 //
-// 最终键为 nongyu:cache:<userID>:<dataType>（规格 §6.9）。键里一律带 userID，
-// 绝不引入全局共享键：实测 ActDetailVo / ActivityMainVo 含用户态字段，共享键必然串数据。
+// 按数据是否与「谁在看」有关分两类（2026-12-08 修订，此前一律带 userID）：
+//   - 公共类（dt.IsShared()）：全局键 `public:<dataType>`，全校共享一份；
+//   - 私有类：`<userID>:<dataType>`，按用户隔离。
+//
+// 早期版本一律带 userID，理由是「实测 ActDetailVo / ActivityMainVo 含用户态字段，
+// 共享键必然串数据」。但那只证明了这**两个**类型必须隔离，却被推广成了全部 36 个的
+// 结论——实测下来只有 5 个 dataType 真的含用户态字段，其余 31 个存了 N 份完全相同的
+// JSON。判定依据与守卫测试见 DataType.IsShared / userstate_guard_test.go。
+//
+// `public` 是保留字命名空间，不是某个真实用户的 ID，因此不违背「不用他人身份当
+// 公共键」这条隔离原则（与教务 cacheDataKey 同一做法）。
 func cacheDataKey(userID string, dt DataType) string {
+	if dt.IsShared() {
+		return "public:" + string(dt)
+	}
 	return userID + ":" + string(dt)
 }
 
@@ -180,10 +195,18 @@ func (s *Service) CacheSubmit(ctx context.Context, userID string, dt DataType, b
 
 // CacheInvalidate 让该用户该类型的缓存失效（规格 §6.12：60 秒节流）。
 //
+// 公共类（全站共享键）**拒绝普通端点失效**：key 是全校唯一一份，任一学生删掉就是
+// 清空全校缓存，属拒绝服务。它们只能随新鲜度窗口自然过期，或由运维直接删 Redis 键。
+// 这与教务侧 ErrPublicCacheAdminOnly 的取舍一致（那边另开了管理端入口，本域暂无）。
+//
 // 用 TryAcquire 做间隔标记：它是「熔断返回 (false,nil)」的节流语义，
 // **不是** fail-closed 互斥（探索笔记「不要照抄」第 6 条）。熔断/不可判定时同样回
 // 429，宁可让客户端等一会儿，也不在缓存层故障时放开失效洪峰。
 func (s *Service) CacheInvalidate(ctx context.Context, userID string, dt DataType) error {
+	if dt.IsShared() {
+		s.audit(ctx, userID, "secondclass.invalidate", "public_denied", string(dt))
+		return ErrPublicCacheReadOnly
+	}
 	if s.cache == nil {
 		return ErrCacheUnavailable
 	}

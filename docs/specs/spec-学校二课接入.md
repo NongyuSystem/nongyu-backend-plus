@@ -360,17 +360,35 @@
 
 ### 6.9 缓存键
 
+按「这份数据与谁在看有关」分两类：
+
 ```
-nongyu:cache:<userID>:<dataType>
+公共类：nongyu:cache:public:<dataType>      ← 全校共享一份
+私有类：nongyu:cache:<userID>:<dataType>    ← 按用户隔离
 ```
 
-**全部按用户隔离，不做共享键。**
+**分档由 `DataType.IsShared()` 决定**，判定依据是 `schema/*.json` 里是否可能出现「随当前登录者变化」的字段：
 
-理由：实测 `ActDetailVo` 混有用户态字段（`collectFlag`、`signInTime`、`signBackTime`、`currentUserButton`、`evaluationScore`、`triviaStatus` 等），`ActivityMainVo` 命中 7 个用户态字段。**共享键必然串数据**——甲的收藏状态会显示给乙，这是数据错误不是性能问题。
+| 判据字段 | 含义 |
+| --- | --- |
+| `collectFlag` / `signFlag` | 我有没有收藏 / 报名 |
+| `signInTime` / `signBackTime` / `signUpTime` / `signOutTime` / `lastSignInTime` / `lastSignBackTime` | 我的签到与报名时刻 |
+| `currentUserButton` / `currentUserIdentity` | 当前登录者的可用按钮与身份 |
+| `canJoin` / `userStatus` | 我能不能报名 / 我的成员状态 |
+| `evaluationScore` / `triviaStatus` | 我的评分 / 花絮状态 |
+| `bulletinReadFlag` / `readFlag` | 我读没读过 |
 
-**已知代价（明确接受）**：N 个用户看同一个活动就存 N 份几乎相同的 JSON，存储放大 N 倍。
+命中任一者即为**私有**，必须按用户隔离；否则为**公共**，全校共享。
 
-**优化口子（不在本期）**：`GroupListVo` 与 `MemberListVo` 实测 **0 个用户态字段**，量上来后**只拆这几类**为共享键；`getActDetail` 这类混合类仍按用户存（拆两份的复杂度不值）。触发条件：Redis 内存或缓存命中率指标显示需要时。
+**实测分档结果（36 个 dataType）**：**私有 19 个、公共 17 个**。私有的是 A 组 11 个（学分/成绩/排名/设置，全部本人视角）+ `actDetail`、`actList`、`actEditDetail`、`myCollectList`、`myActList`、`importMemberResult`、`uploadFileDetail`、`uploadResult`。公共的 17 个是 `creditRule`、成员名单、花絮、活动状态、两类搜索、活动评价、各类字典、学院班级、初审人、GPS 配置、学校 Logo。
+
+> **2026-12-08 更正**：本节原文写「**全部按用户隔离，不做共享键**」，理由是「实测 `ActDetailVo` / `ActivityMainVo` 含用户态字段，共享键必然串数据」。这是**把两个类型（`actDetail` / `actList`）的证据推广成全部 36 个的结论**——实测下来只有 5 个 dataType 真含用户态字段（另 3 个是本人上传/导入批次），其余 17 个存了 N 份完全相同的 JSON。原文保留于此作为证据留痕，不再作为当前口径。
+
+**`public` 是保留字命名空间**，不是某个真实用户的 ID，因此不违背「不用他人身份当公共键」的隔离原则（与教务侧 `cacheDataKey` 同一做法）。
+
+**共享键带来的新风险（已封堵）**：公共类只有全校唯一一份，若允许普通端点 `DELETE`，任一学生就能清空全校缓存（拒绝服务）。故 `CacheInvalidate` 对公共类一律返回 `403 public_cache_read_only`，公共缓存只能随新鲜度窗口自然过期，或由运维直接删 Redis 键。
+
+**守卫测试**：`userstate_guard_test.go` 逐条比对 `schema/*.json` 与 `shared` 标记——将来谁给某个「公共」类型加了用户态字段却忘了改回 `shared: false`，测试立即失败。同时断言两种退化不会发生（全共享 → 串数据；全隔离 → 白占存储）。
 
 ### 6.10 TTL 与新鲜度
 

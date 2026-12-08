@@ -111,53 +111,72 @@ const (
 type dataTypeSpec struct {
 	ttl   time.Duration
 	shape dataShape
+	// shared 表示该类型的数据与「谁在看」无关，可用全局共享键缓存。
+	//
+	// 判据是一手 VO 的字段集里有没有「随当前登录者变化」的字段，不是凭印象：
+	// 含 collectFlag / signInTime / signBackTime / currentUserButton /
+	// currentUserIdentity / evaluationScore / triviaStatus / bulletinReadFlag /
+	// canJoin / signFlag / signUpTime / signOutTime 任一者即为私有。
+	// 该前提由 userstate_guard_test.go 逐条守着——将来谁给 schema 加这类字段
+	// 却忘了把 shared 改回 false，测试会失败。
+	shared bool
 }
 
 // dataTypeSpecs 是受控词表的权威表。增删类型必须同步改这里 + schema/*.json。
 // TTL 组按规格 §6.8 表逐行；shape 按实测夹具与语义判定。
+//
+// shared 的判定见 dataTypeSpec.shared 的注释：只有 payload 里确实混入「随登录者变化」
+// 的字段时才为 false。A 组 12 条全部是本人视角的学分/成绩/排名，天然按用户隔离；
+// B 组里只有 actDetail / actList / actEditDetail / myCollectList / myActList 五条
+// 含用户态字段，其余 19 条是公共数据。
 var dataTypeSpecs = map[DataType]dataTypeSpec{
-	// ---- A 组 12 条（#73，原样保留）----
-	DataTypeSecondclassCredit:  {ttl: ttlLong, shape: shapeObject},
-	DataTypeApplyCredit:        {ttl: ttlLong, shape: shapeArray},
-	DataTypeCreditRule:         {ttl: ttlLongest, shape: shapeWrapper},
-	DataTypeGoodFaithValue:     {ttl: ttlMedium, shape: shapeWrapper},
-	DataTypeCreditRecordDetail: {ttl: ttlLong, shape: shapeArray},
-	DataTypeImportCreditDetail: {ttl: ttlLong, shape: shapeArray},
-	DataTypePerIntegrateDetail: {ttl: ttlLong, shape: shapeWrapper},
-	DataTypeRanking:            {ttl: ttlLong, shape: shapeWrapper},
-	DataTypeReportCard:         {ttl: ttlLong, shape: shapeObject},
-	DataTypeReportCardSetting:  {ttl: ttlLong, shape: shapeObject},
-	DataTypeCreditDetailOfType: {ttl: ttlLong, shape: shapeArray},
-	DataTypeReportCardPreview:  {ttl: ttlShort, shape: shapeObject},
+	// ---- A 组 12 条（#73）----
+	// 全部是「我的」学分/成绩/排名/设置，与登录者强相关，必须按用户隔离。
+	DataTypeSecondclassCredit:  {ttl: ttlLong, shape: shapeObject, shared: false},
+	DataTypeApplyCredit:        {ttl: ttlLong, shape: shapeArray, shared: false},
+	DataTypeCreditRule:         {ttl: ttlLongest, shape: shapeWrapper, shared: true},
+	DataTypeGoodFaithValue:     {ttl: ttlMedium, shape: shapeWrapper, shared: false},
+	DataTypeCreditRecordDetail: {ttl: ttlLong, shape: shapeArray, shared: false},
+	DataTypeImportCreditDetail: {ttl: ttlLong, shape: shapeArray, shared: false},
+	DataTypePerIntegrateDetail: {ttl: ttlLong, shape: shapeWrapper, shared: false},
+	DataTypeRanking:            {ttl: ttlLong, shape: shapeWrapper, shared: false},
+	DataTypeReportCard:         {ttl: ttlLong, shape: shapeObject, shared: false},
+	DataTypeReportCardSetting:  {ttl: ttlLong, shape: shapeObject, shared: false},
+	DataTypeCreditDetailOfType: {ttl: ttlLong, shape: shapeArray, shared: false},
+	DataTypeReportCardPreview:  {ttl: ttlShort, shape: shapeObject, shared: false},
 
 	// ---- B 组 24 条（#74）----
 	// 短组：活动类（名额/状态变化快）。
-	DataTypeActDetail:       {ttl: ttlShort, shape: shapeObject},
-	DataTypeActList:         {ttl: ttlShort, shape: shapeArray},
-	DataTypeActMemberList:   {ttl: ttlShort, shape: shapeArray},
-	DataTypeActTriviaList:   {ttl: ttlShort, shape: shapeArray},
-	DataTypeActStatus:       {ttl: ttlShort, shape: shapeObject},
-	DataTypeActEditDetail:   {ttl: ttlShort, shape: shapeObject},
-	DataTypeMyCollectList:   {ttl: ttlShort, shape: shapeArray},
-	DataTypeMyActList:       {ttl: ttlShort, shape: shapeArray},
-	DataTypeGroupSearchList: {ttl: ttlShort, shape: shapeArray},
-	DataTypeUserSearchList:  {ttl: ttlShort, shape: shapeArray},
+	// 判定依据是 schema/*.json 里**实际可能出现的字段**（不是 VO 猜测）：
+	// 含 collectFlag/signInTime/signBackTime/currentUserButton/currentUserIdentity/
+	// canJoin/evaluationScore/triviaStatus/bulletinReadFlag/signFlag/signUpTime/
+	// signOutTime 任一者即为私有。
+	DataTypeActDetail:       {ttl: ttlShort, shape: shapeObject, shared: false}, // collectFlag/signInTime/...
+	DataTypeActList:         {ttl: ttlShort, shape: shapeArray, shared: false},  // 同上 + canJoin
+	DataTypeActMemberList:   {ttl: ttlShort, shape: shapeArray, shared: true},   // 成员名单，无浏览者态
+	DataTypeActTriviaList:   {ttl: ttlShort, shape: shapeArray, shared: true},   // 花絮，uid 是作者
+	DataTypeActStatus:       {ttl: ttlShort, shape: shapeObject, shared: true},  // status/statusName/lever 纯配置
+	DataTypeActEditDetail:   {ttl: ttlShort, shape: shapeObject, shared: false}, // collectFlag/signInTime/...
+	DataTypeMyCollectList:   {ttl: ttlShort, shape: shapeArray, shared: false},  // signFlag/signUpTime
+	DataTypeMyActList:       {ttl: ttlShort, shape: shapeArray, shared: false},  // signFlag/signUpTime
+	DataTypeGroupSearchList: {ttl: ttlShort, shape: shapeArray, shared: true},   // 部落搜索结果
+	DataTypeUserSearchList:  {ttl: ttlShort, shape: shapeArray, shared: true},   // 用户搜索结果
 	// 中组：活动评价。
-	DataTypeActEvalList: {ttl: ttlMedium, shape: shapeArray},
+	DataTypeActEvalList: {ttl: ttlMedium, shape: shapeArray, shared: true}, // 评价内容，uid 是评价作者
 	// 长组：字典/规则/基础数据。
-	DataTypeActTypeDict:        {ttl: ttlLong, shape: shapeArray},
-	DataTypeActLevelDict:       {ttl: ttlLong, shape: shapeArray},
-	DataTypeActTagDict:         {ttl: ttlLong, shape: shapeArray},
-	DataTypeActEvaluateTagDict: {ttl: ttlLong, shape: shapeArray},
-	DataTypeActGroupDict:       {ttl: ttlLong, shape: shapeArray},
-	DataTypeSchoolGroupDict:    {ttl: ttlLong, shape: shapeArray},
-	DataTypeCollegeClassInfo:   {ttl: ttlLong, shape: shapeObject},
-	DataTypeFirstReviewPerson:  {ttl: ttlLong, shape: shapeArray},
-	DataTypeGpsRange:           {ttl: ttlLong, shape: shapeArray},
-	DataTypeImportMemberResult: {ttl: ttlLong, shape: shapeObject},
-	DataTypeSchoolLogo:         {ttl: ttlLong, shape: shapeObject},
-	DataTypeUploadFileDetail:   {ttl: ttlLong, shape: shapeObject},
-	DataTypeUploadResult:       {ttl: ttlLong, shape: shapeObject},
+	DataTypeActTypeDict:        {ttl: ttlLong, shape: shapeArray, shared: true},
+	DataTypeActLevelDict:       {ttl: ttlLong, shape: shapeArray, shared: true},
+	DataTypeActTagDict:         {ttl: ttlLong, shape: shapeArray, shared: true},
+	DataTypeActEvaluateTagDict: {ttl: ttlLong, shape: shapeArray, shared: true},
+	DataTypeActGroupDict:       {ttl: ttlLong, shape: shapeArray, shared: true},
+	DataTypeSchoolGroupDict:    {ttl: ttlLong, shape: shapeArray, shared: true},
+	DataTypeCollegeClassInfo:   {ttl: ttlLong, shape: shapeObject, shared: true}, // 学院班级字典
+	DataTypeFirstReviewPerson:  {ttl: ttlLong, shape: shapeArray, shared: true},  // 初审人名单
+	DataTypeGpsRange:           {ttl: ttlLong, shape: shapeArray, shared: true},   // GPS 半径配置
+	DataTypeImportMemberResult: {ttl: ttlLong, shape: shapeObject, shared: false}, // 本人导入批次结果
+	DataTypeSchoolLogo:         {ttl: ttlLong, shape: shapeObject, shared: true},
+	DataTypeUploadFileDetail:   {ttl: ttlLong, shape: shapeObject, shared: false}, // 本人上传批次
+	DataTypeUploadResult:       {ttl: ttlLong, shape: shapeObject, shared: false}, // 本人上传结果
 }
 
 // ParseDataType 把外部字符串解析成受控的 DataType。
@@ -185,6 +204,17 @@ func (d DataType) Shape() dataShape {
 		return spec.shape
 	}
 	return shapeArray
+}
+
+// IsShared 报告该类型能否走全局共享缓存键（不区分登录者）。
+//
+// 未知类型一律返回 false：宁可按用户隔离（多占存储），也不能把私有数据
+// 错误地放进全局命名空间（会串数据）。
+func (d DataType) IsShared() bool {
+	if spec, ok := dataTypeSpecs[d]; ok {
+		return spec.shared
+	}
+	return false
 }
 
 // KnownDataTypes 返回全部合法类型名（A 组 12 + B 组 24，供测试与文档核对）。
