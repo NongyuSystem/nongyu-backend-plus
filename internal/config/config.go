@@ -135,6 +135,15 @@ type Config struct {
 	SMTPPassword string
 	SMTPFrom     string
 	SMTPInsecure bool
+
+	// FCMCredentialsJSON 是 service account JSON 全文（不是路径）。
+	// 用环境变量注入而不是挂文件：容器部署下 secret 走 env 是常规做法，
+	// 也避免把凭据烤进镜像层。
+	FCMCredentialsJSON string
+	// FCMProjectID 可留空——service account JSON 里带 project_id 时自动取用。
+	FCMProjectID string
+	// FCMSendEnabled 是总开关：凭据配了但不想真发时置 false，便于灰度与排障。
+	FCMSendEnabled bool
 }
 
 // Load 从环境变量装配 Config，并做最小校验。
@@ -192,6 +201,17 @@ func Load() (Config, error) {
 		SMTPPort:     envIntOr("SMTP_PORT", 587),
 		SMTPUsername: envOr("SMTP_USERNAME", ""),
 		SMTPPassword: envOr("SMTP_PASSWORD", ""),
+
+		// 推送（FCM）。三项都为空时推送停留在 NoopSender。
+		//
+		// FCMCredentialsJSON 存 **service account JSON 全文**而不是文件路径：
+		// 容器部署下把凭据挂进镜像/挂载卷都别扭，而 secret 以环境变量注入
+		// 是 compose/k8s 的常规做法（见 deploy/README.md 的 Secret 说明）。
+		FCMCredentialsJSON: envOr("FCM_CREDENTIALS_JSON", ""),
+		// FCMProjectID 可留空：service account JSON 里带 project_id 时自动取。
+		FCMProjectID: envOr("FCM_PROJECT_ID", ""),
+		// FCMSendEnabled 是总开关：凭据配了但不想真发时置 false，便于灰度。
+		FCMSendEnabled: envBoolOr("FCM_SEND_ENABLED", false),
 		SMTPFrom:     envOr("SMTP_FROM", ""),
 		SMTPInsecure: envBoolOr("SMTP_INSECURE", false),
 	}

@@ -176,10 +176,42 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	//
 	// Noop 不是「没实现」而是刻意的默认：它让整条链路在无证书环境可测，
 	// P4 只需替换 sender 实现，业务判断一行不用改。
-	tasksSvc.WithPush(tasks.NoopSender{Logf: func(format string, args ...any) {
-		logger.Info("推送（Noop）："+format, args...)
-	}}, time.Local)
-	logger.Info("推送通道：NoopSender（P4 接 FCM/APNs 真实通道）")
+	// 推送通道：配了 FCM 凭据且开关打开时用真实 FCM，否则 Noop。
+	//
+	// 三层判定（任何一层不满足都退回 Noop，且日志说明原因）：
+	//  1. FCM_SEND_ENABLED：总开关，便于灰度与紧急关停；
+	//  2. FCM_CREDENTIALS_JSON：service account 全文（环境变量注入，不落文件）；
+	//  3. 凭据能被解析、私钥可用、project_id 可确定。
+	//
+	// Noop 不是「没实现」而是刻意的降级：它让「判新 → 该推 → 组装通知」
+	// 这条链在任何环境都可测，且 BizLogic 不需要为「有没有证书」分支。
+	switch {
+	case !cfg.FCMSendEnabled:
+		tasksSvc.WithPush(tasks.NoopSender{Logf: func(format string, args ...any) {
+			logger.Info("推送（Noop）："+format, args...)
+		}}, time.Local)
+		logger.Info("推送通道：NoopSender（FCM_SEND_ENABLED=false）")
+	case cfg.FCMCredentialsJSON == "":
+		tasksSvc.WithPush(tasks.NoopSender{Logf: func(format string, args ...any) {
+			logger.Info("推送（Noop）："+format, args...)
+		}}, time.Local)
+		logger.Info("推送通道：NoopSender（未配置 FCM_CREDENTIALS_JSON）")
+	default:
+		fcm, err := tasks.NewFCMSender(cfg.FCMCredentialsJSON, cfg.FCMProjectID, infra.doer)
+		if err != nil {
+			// 不因推送配置错误拒绝启动：推送是可降级能力，
+			// 让它拖垮整个服务不合理。如实告警并退回 Noop。
+			logger.Error("FCM 凭据无效，推送退回 Noop", "err", err.Error())
+			tasksSvc.WithPush(tasks.NoopSender{Logf: func(format string, args ...any) {
+				logger.Info("推送（Noop）："+format, args...)
+			}}, time.Local)
+		} else {
+			tasksSvc.WithPush(fcm, time.Local)
+			// 打印 sender 解析后的实际 project，而不是 cfg 里的原始值：
+			// FCM_PROJECT_ID 留空时会从凭据里取，日志该反映真值。
+			logger.Info("推送通道：FCM 已启用", "project", fcm.Project())
+		}
+	}
 
 	// 配方下发（P2）需要网关票。tasks 包只声明窄接口 TicketProvider，
 	// 由这里把 jiaowu 的取票能力适配过去——两个子域互不 import。
