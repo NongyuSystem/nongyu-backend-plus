@@ -154,12 +154,20 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	// 这样 P0 的全部逻辑（判新、指纹、幂等、用户态隔离）都能裸跑测试，
 	// 不依赖任何外部凭据——这正是先做 P0 的原因。
 	//
-	// 存储：P0 阶段固定内存实现（重启即丢），PG 实现属 P1。
-	// 这里显式声明为接口类型，便于 P1 直接替换成 store_pg 而不动下游。
-	var tasksStore tasks.Store = tasks.NewMemoryStore()
+	// 存储：配了 DATABASE_URL 走 PG（迁移 0017 建表），否则内存。
+	// 两者行为由 store_pg_test.go 的契约测试锁住（同一套场景跑两个实现）。
+	var tasksStore tasks.Store
+	storeKind := "memory"
+	if pgPool != nil {
+		tasksStore = tasks.NewPGStore(pgPool, clock.Now)
+		storeKind = "postgres"
+	} else {
+		tasksStore = tasks.NewMemoryStore()
+		logger.Warn("任务板使用内存存储：未配置 DATABASE_URL，重启即丢")
+	}
 	tasksSvc := tasks.New(tasksStore).WithClock(clock.Now)
 	tasks.Register(engine, tasksSvc)
-	logger.Info("任务板已装配：GET /school/tasks/board + POST /school/tasks/sync（内存存储，P1 换 PG）")
+	logger.Info("任务板已装配：GET /school/tasks/board + POST /school/tasks/sync", "store", storeKind)
 
 	// 校外访问：客户端交上来的 wengine_vpn_ticket 按用户加密保管，
 	// 后端用它经编码地址代取教务页（不需要 tgt、不需要教务 st）。
