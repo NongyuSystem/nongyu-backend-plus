@@ -20,6 +20,7 @@ import (
 	"nongyu-backend-plus/internal/app/bridge"
 	"nongyu-backend-plus/internal/app/httpserver"
 	jiaowustore "nongyu-backend-plus/internal/school/jiaowu/store"
+	"strconv"
 	"strings"
 	"time"
 
@@ -112,7 +113,6 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		jiaowuSvc.BindJiaowuSTIssuer(bridge)
 	}
 	jiaowu.RegisterAccel(engine, jiaowuSvc)
-
 	// 回传缓存子域（#40/#41/#32/#34）：把缓存层与 schema 校验器注入教务子域，
 	// 再挂 GET/POST/DELETE /school/jiaowu/cache/:dataType。
 	//
@@ -181,8 +181,21 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	}}, time.Local)
 	logger.Info("推送通道：NoopSender（P4 接 FCM/APNs 真实通道）")
 
+	// 配方下发（P2）需要网关票。tasks 包只声明窄接口 TicketProvider，
+	// 由这里把 jiaowu 的取票能力适配过去——两个子域互不 import。
+	//
+	// userID 在 tasks 侧是 int64，而 jiaowu 侧用 string，适配器负责转换。
+	// 注意只在有票库时接：没票库时 recipes 会返回 session=unavailable，
+	// 这是如实汇报（客户端据此引导重登），比下发死链好。
+	if infra.webvpnStore != nil {
+		tasksSvc.WithTicketProvider(tasksTicketAdapter{jiaowu: jiaowuSvc, logger: logger})
+		logger.Info("任务板配方已接入网关票：GET /school/tasks/recipes 可下发编码地址")
+	} else {
+		logger.Warn("任务板配方未接入网关票：recipes 将返回 session=unavailable")
+	}
+
 	tasks.Register(engine, tasksSvc)
-	logger.Info("任务板已装配：board/sync + devices/push（4 条路由）", "store", storeKind)
+	logger.Info("任务板已装配：board/recipes/sync + devices/push（5 条路由）", "store", storeKind)
 
 	// 校外访问：客户端交上来的 wengine_vpn_ticket 按用户加密保管，
 	// 后端用它经编码地址代取教务页（不需要 tgt、不需要教务 st）。
@@ -852,4 +865,40 @@ func jsonValue(v any) json.RawMessage {
 		return json.RawMessage("null")
 	}
 	return json.RawMessage(b)
+}
+
+// tasksTicketAdapter 把 jiaowu 的取票能力适配成 tasks.TicketProvider。
+//
+// 为什么需要它：两个子域互不 import（架构约束），但 tasks 的配方下发
+// 确实需要网关票。适配器放在装配层，让它成为唯一的耦合点——
+// 将来换票源只改这里。
+//
+// userID 类型不一致（tasks 用 int64、jiaowu 用 string），转换在这里做。
+type tasksTicketAdapter struct {
+	jiaowu *jiaowu.Service
+	logger *slog.Logger
+}
+
+// GatewayTicket 实现 tasks.TicketProvider。
+//
+// 把 jiaowu 的各种票错误统一映射为 tasks.ErrNoTicket：
+// 对 tasks 来说只有两种状态——有票 / 没票（无论 missing 还是 expired，
+// 客户端动作都一样：引导用户重新登录 WebVPN）。
+func (a tasksTicketAdapter) GatewayTicket(ctx context.Context, userID int64) (string, error) {
+	if a.jiaowu == nil {
+		return "", tasks.ErrNoTicket
+	}
+	ticket, err := a.jiaowu.GatewayTicket(ctx, strconv.FormatInt(userID, 10))
+	if err != nil {
+		// 不把内部错误写进日志：票相关错误文本可能含凭据前缀。
+		if a.logger != nil {
+			a.logger.Info("任务板取网关票失败", "userID", userID,
+				"reason", "票不可用或已过期")
+		}
+		return "", tasks.ErrNoTicket
+	}
+	if strings.TrimSpace(ticket) == "" {
+		return "", tasks.ErrNoTicket
+	}
+	return ticket, nil
 }

@@ -184,6 +184,14 @@ func LooksLikeWebVPNTicket(t string) bool {
 }
 
 // webvpnTicketOf 取出票，供代取使用。缺失时返回 ErrWebVPNTicketMissing。
+// GatewayTicket 是导出给其它子域（如 tasks 的配方下发）的取票入口。
+//
+// 只返回票值，不暴露内部错误分类：调用方只关心「有没有票」，
+// 具体是 missing 还是 expired 由 Cache() 那条路由对客户端表达。
+func (s *Service) GatewayTicket(ctx context.Context, userID string) (string, error) {
+	return s.webvpnTicketOf(ctx, userID)
+}
+
 func (s *Service) webvpnTicketOf(ctx context.Context, userID string) (string, error) {
 	if s.webvpnTickets == nil {
 		return "", ErrCacheUnavailable

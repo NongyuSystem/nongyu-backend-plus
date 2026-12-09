@@ -40,11 +40,35 @@ const (
 // Register 挂载任务板路由。
 func Register(r gin.IRouter, svc *Service) {
 	r.GET("/school/tasks/board", boardHandler(svc))
+	r.GET("/school/tasks/recipes", recipesHandler(svc))
 	r.POST("/school/tasks/sync", syncHandler(svc))
 	// P3：推送设备注册。客户端拿到 APNs/FCM token 后调它。
 	r.POST("/school/devices/push", registerDeviceHandler(svc))
 	// 登出时禁用本机令牌，避免「已登出仍被推送」。
 	r.DELETE("/school/devices/push", unregisterDeviceHandler(svc))
+}
+
+// recipesHandler 下发「去抓哪些地址」的配方（P2）。
+//
+// 语义与 jiaowu 的 cache_miss 同构：客户端是纯执行器，
+// 后端的职责是「告诉你抓哪儿、带什么票、用哪个解析器」，自己不出站。
+func recipesHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID, ok := parseUserID(c)
+		if !ok {
+			return
+		}
+		semester := strings.TrimSpace(c.Query("semester"))
+
+		resp, err := svc.Recipes(c.Request.Context(), userID, semester)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, errorResponse{
+				Code: codeInternal, Message: "生成配方失败",
+			})
+			return
+		}
+		c.JSON(http.StatusOK, resp)
+	}
 }
 
 // errorResponse 与其它子域保持同形。

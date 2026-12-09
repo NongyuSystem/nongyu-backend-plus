@@ -43,6 +43,10 @@ type Service struct {
 	// lastPushAt 记录每个用户上次推送时刻，用于 5 分钟节流。
 	// 放内存而不是库：节流是尽力而为的优化，重启后清空无副作用。
 	lastPushAt map[int64]time.Time
+
+	// tickets 是取网关票的能力（P2）。为 nil 表示未接票库，
+	// 此时 recipes 会如实返回 session=unavailable，而不是下发打不开的地址。
+	tickets TicketProvider
 }
 
 // New 构造 Service。store 必须非 nil。
@@ -72,6 +76,15 @@ func (s *Service) WithPush(push PushSender, loc *time.Location) *Service {
 	if loc != nil {
 		s.pushLoc = loc
 	}
+	return s
+}
+
+// WithTicketProvider 注入网关票取用能力（P2）。
+//
+// 为 nil 时 recipes 会返回 session=unavailable——这是如实汇报，
+// 比下发一个打不开的地址更有用（客户端可据此引导用户重新登录）。
+func (s *Service) WithTicketProvider(p TicketProvider) *Service {
+	s.tickets = p
 	return s
 }
 
