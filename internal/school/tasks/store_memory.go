@@ -29,6 +29,11 @@ type MemoryStore struct {
 	items  map[int64]map[string]Item // userID → taskKey → Item
 	states map[int64]SyncState
 
+	// devices 以 **token 为键**，而不是 userID 嵌套：
+	// 「同一 token 只有一行」是安全约束（换账号要改绑），用 token 做键最直接。
+	devices      map[string]Device
+	nextDeviceID int64
+
 	// now 让测试能注入固定时钟；为 nil 时用 time.Now。
 	now func() time.Time
 }
@@ -36,8 +41,9 @@ type MemoryStore struct {
 // NewMemoryStore 构造内存实现。
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		items:  make(map[int64]map[string]Item),
-		states: make(map[int64]SyncState),
+		items:   make(map[int64]map[string]Item),
+		states:  make(map[int64]SyncState),
+		devices: make(map[string]Device),
 	}
 }
 
@@ -239,5 +245,97 @@ func (s *MemoryStore) SaveSyncState(ctx context.Context, st SyncState) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.states[st.UserID] = st
+	return nil
+}
+
+// ── 推送设备（P3）──────────────────────────────────────────
+
+// UpsertDevice 按 token 注册或改绑。
+//
+// 实现要点：devices 以 token 为键（不是 userID 嵌套），这样才能保证
+// 「同一 token 只有一行」。改绑时把 UserID 覆盖成新值——这正是
+// 「换账号登录后旧用户不再收到推送」的机制。
+func (s *MemoryStore) UpsertDevice(ctx context.Context, d Device) error {
+	if ctx == nil {
+		return errNilContext
+	}
+	if d.Token == "" {
+		return errors.New("tasks: UpsertDevice 需要 token")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := s.clock()
+	if prev, ok := s.devices[d.Token]; ok {
+		// 改绑：保留创建时间，更新归属与元信息，并重新启用。
+		d.ID = prev.ID
+		d.LastSeenAt = now
+		d.Enabled = true
+		s.devices[d.Token] = d
+		return nil
+	}
+	s.nextDeviceID++
+	d.ID = s.nextDeviceID
+	d.LastSeenAt = now
+	d.Enabled = true
+	s.devices[d.Token] = d
+	return nil
+}
+
+// ListDevices 返回某用户已启用的令牌。
+func (s *MemoryStore) ListDevices(ctx context.Context, userID int64) ([]Device, error) {
+	if ctx == nil {
+		return nil, errNilContext
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make([]Device, 0, len(s.devices))
+	for _, d := range s.devices {
+		if d.UserID == userID && d.Enabled {
+			out = append(out, d)
+		}
+	}
+	// 按 token 排序，保证测试可预期（否则 map 遍历顺序随机）。
+	sort.Slice(out, func(i, j int) bool { return out[i].Token < out[j].Token })
+	return out, nil
+}
+
+// DisableDevicesByDeviceID 按业务设备号禁用。
+func (s *MemoryStore) DisableDevicesByDeviceID(ctx context.Context, userID int64, deviceID string) (int, error) {
+	if ctx == nil {
+		return 0, errNilContext
+	}
+	if deviceID == "" {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	n := 0
+	for tok, d := range s.devices {
+		if d.UserID == userID && d.DeviceID == deviceID && d.Enabled {
+			d.Enabled = false
+			s.devices[tok] = d
+			n++
+		}
+	}
+	return n, nil
+}
+
+// DisableDeviceByToken 按 token 禁用单台。
+func (s *MemoryStore) DisableDeviceByToken(ctx context.Context, token string) error {
+	if ctx == nil {
+		return errNilContext
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	d, ok := s.devices[token]
+	if !ok {
+		return nil // 不存在的 token 静默成功：可能已被清过
+	}
+	d.Enabled = false
+	s.devices[token] = d
 	return nil
 }

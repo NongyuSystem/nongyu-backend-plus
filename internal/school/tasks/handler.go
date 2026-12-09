@@ -41,6 +41,10 @@ const (
 func Register(r gin.IRouter, svc *Service) {
 	r.GET("/school/tasks/board", boardHandler(svc))
 	r.POST("/school/tasks/sync", syncHandler(svc))
+	// P3：推送设备注册。客户端拿到 APNs/FCM token 后调它。
+	r.POST("/school/devices/push", registerDeviceHandler(svc))
+	// 登出时禁用本机令牌，避免「已登出仍被推送」。
+	r.DELETE("/school/devices/push", unregisterDeviceHandler(svc))
 }
 
 // errorResponse 与其它子域保持同形。
@@ -317,5 +321,94 @@ func writeSyncError(c *gin.Context, err error) {
 		c.JSON(http.StatusInternalServerError, errorResponse{
 			Code: codeInternal, Message: "同步失败",
 		})
+	}
+}
+
+// ── 推送设备（P3）──────────────────────────────────────────
+
+// registerDeviceRequest 是设备注册请求体。
+//
+// 只收设备自身的属性；userID 永远来自认证上下文，不接受 body 传入
+// （否则可以给别人的账号注册推送，从而接收别人的作业提醒）。
+type registerDeviceRequest struct {
+	Platform string `json:"platform"`
+	Token    string `json:"token"`
+	APNSEnv  string `json:"apnsEnv"`
+	DeviceID string `json:"deviceId"`
+}
+
+// registerDeviceResponse 是注册成功回执。
+type registerDeviceResponse struct {
+	OK       bool   `json:"ok"`
+	Platform string `json:"platform"`
+}
+
+func registerDeviceHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID, ok := parseUserID(c)
+		if !ok {
+			return
+		}
+
+		var req registerDeviceRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, errorResponse{
+				Code: codeInvalidBody, Message: "请求体不是合法 JSON",
+			})
+			return
+		}
+
+		d, err := svc.RegisterDevice(c.Request.Context(), Device{
+			UserID:   userID,
+			Platform: req.Platform,
+			Token:    req.Token,
+			APNSEnv:  req.APNSEnv,
+			DeviceID: req.DeviceID,
+		})
+		if err != nil {
+			if errors.Is(err, ErrInvalidDevice) {
+				c.JSON(http.StatusBadRequest, errorResponse{
+					Code: codeInvalidData, Message: err.Error(),
+				})
+				return
+			}
+			c.JSON(http.StatusInternalServerError, errorResponse{
+				Code: codeInternal, Message: "注册设备失败",
+			})
+			return
+		}
+		c.JSON(http.StatusOK, registerDeviceResponse{OK: true, Platform: d.Platform})
+	}
+}
+
+// unregisterDeviceResponse 是禁用回执。
+type unregisterDeviceResponse struct {
+	Disabled int `json:"disabled"`
+}
+
+// unregisterDeviceHandler 在登出时禁用本机令牌。
+//
+// deviceId 走 query：DELETE 带 body 在部分客户端/代理上会被丢弃。
+func unregisterDeviceHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID, ok := parseUserID(c)
+		if !ok {
+			return
+		}
+		deviceID := strings.TrimSpace(c.Query("deviceId"))
+		if deviceID == "" {
+			c.JSON(http.StatusBadRequest, errorResponse{
+				Code: codeInvalidBody, Message: "缺少 deviceId",
+			})
+			return
+		}
+		n, err := svc.UnregisterDevice(c.Request.Context(), userID, deviceID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, errorResponse{
+				Code: codeInternal, Message: "注销设备失败",
+			})
+			return
+		}
+		c.JSON(http.StatusOK, unregisterDeviceResponse{Disabled: n})
 	}
 }

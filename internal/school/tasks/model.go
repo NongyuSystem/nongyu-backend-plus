@@ -149,9 +149,13 @@ type SyncResult struct {
 	Updated   int      `json:"updated"`
 	Unchanged int      `json:"unchanged"`
 	NewTaskKeys []string `json:"newTaskKeys"`
-	// ShouldNotify 告诉客户端「要不要弹通知」。
+	// ShouldNotify 告诉客户端「要不要弹本地通知」。
 	// 后端不直接推，避免同一件事既弹本地通知又发系统推送。
 	ShouldNotify bool `json:"shouldNotify"`
+	// Push 是本轮系统推送的结果（P3）。
+	// 没配推送通道或没有新任务时为零值（sent=0）。
+	// 推送失败**不影响** sync 的成功语义——它是旁路。
+	Push PushResult `json:"push"`
 }
 
 // SyncState 是同步水位，用于决定 needSync。

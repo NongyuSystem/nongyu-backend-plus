@@ -166,8 +166,23 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		logger.Warn("任务板使用内存存储：未配置 DATABASE_URL，重启即丢")
 	}
 	tasksSvc := tasks.New(tasksStore).WithClock(clock.Now)
+
+	// 推送通道（P3）：当前统一使用 NoopSender。
+	//
+	// P3 的范围是「把推送的决策链路做实」——判新、该不该推、推什么内容、
+	// 节流与静默——这些全部被 push_test.go 覆盖。真实 FCM 通道属 P4：
+	// 它需要新增 config 项（凭据路径）与 OAuth2 换取逻辑，且证书属部署环境，
+	// 不该成为开发与 CI 的前置条件。
+	//
+	// Noop 不是「没实现」而是刻意的默认：它让整条链路在无证书环境可测，
+	// P4 只需替换 sender 实现，业务判断一行不用改。
+	tasksSvc.WithPush(tasks.NoopSender{Logf: func(format string, args ...any) {
+		logger.Info("推送（Noop）："+format, args...)
+	}}, time.Local)
+	logger.Info("推送通道：NoopSender（P4 接 FCM/APNs 真实通道）")
+
 	tasks.Register(engine, tasksSvc)
-	logger.Info("任务板已装配：GET /school/tasks/board + POST /school/tasks/sync", "store", storeKind)
+	logger.Info("任务板已装配：board/sync + devices/push（4 条路由）", "store", storeKind)
 
 	// 校外访问：客户端交上来的 wengine_vpn_ticket 按用户加密保管，
 	// 后端用它经编码地址代取教务页（不需要 tgt、不需要教务 st）。

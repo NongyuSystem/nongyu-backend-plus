@@ -259,6 +259,11 @@ func outboundAllowlist(extra string) []string {
 		// 中国天气网实况接口：extras/weather 每轮定时拉三校区天气。
 		// 漏了会在白名单校验处直接 denied，表现为「天气一直是空」（2026-12-01 同类踩坑）。
 		"d1.weather.com.cn",
+		// FCM 推送（P3）：发送消息与换取 OAuth2 access token 是两个不同主机。
+		// 少登记任何一个，推送都会在出站闸口被 ErrTargetDenied 拒掉，
+		// 表现为「日志说推送失败、用户什么也收不到」——与天气那次同类）。
+		"fcm.googleapis.com",
+		"oauth2.googleapis.com",
 	}
 	return append(base, parseAllowlist(extra)...)
 }

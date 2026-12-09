@@ -259,3 +259,89 @@ ON CONFLICT (user_id) DO UPDATE SET
 	}
 	return nil
 }
+
+// ── 推送设备（P3）──────────────────────────────────────────
+
+// UpsertDevice 按 token 注册或改绑。
+//
+// ON CONFLICT (token) ——注意冲突键是 token 而非 (user_id, token)。
+// 换账号登录时把 user_id 覆盖成新值，并重新启用：
+// 这样同一个物理设备永远只有一行，旧账号不会继续收到推送。
+func (s *PGStore) UpsertDevice(ctx context.Context, d Device) error {
+	if d.Token == "" {
+		return errors.New("tasks: UpsertDevice 需要 token")
+	}
+	const q = `
+INSERT INTO push_devices (user_id, platform, token, apns_env, device_id, enabled, last_seen_at)
+VALUES ($1,$2,$3,$4,$5,true,now())
+ON CONFLICT (token) DO UPDATE SET
+    user_id      = EXCLUDED.user_id,
+    platform     = EXCLUDED.platform,
+    apns_env     = EXCLUDED.apns_env,
+    device_id    = EXCLUDED.device_id,
+    enabled      = true,
+    last_seen_at = now()`
+	// apns_env 对 Android 是 NULL（迁移里允许 NULL）
+	var apnsEnv *string
+	if d.APNSEnv != "" {
+		v := d.APNSEnv
+		apnsEnv = &v
+	}
+	_, err := s.pool.Exec(ctx, q, d.UserID, d.Platform, d.Token, apnsEnv, d.DeviceID)
+	if err != nil {
+		return fmt.Errorf("tasks: 注册设备失败：%w", err)
+	}
+	return nil
+}
+
+// ListDevices 返回某用户已启用的令牌。
+func (s *PGStore) ListDevices(ctx context.Context, userID int64) ([]Device, error) {
+	const q = `
+SELECT id, user_id, platform, token, COALESCE(apns_env, ''), device_id, enabled, last_seen_at
+FROM push_devices
+WHERE user_id = $1 AND enabled
+ORDER BY token`
+	rows, err := s.pool.Query(ctx, q, userID)
+	if err != nil {
+		return nil, fmt.Errorf("tasks: 查询设备失败：%w", err)
+	}
+	defer rows.Close()
+
+	var out []Device
+	for rows.Next() {
+		var d Device
+		if err := rows.Scan(&d.ID, &d.UserID, &d.Platform, &d.Token, &d.APNSEnv,
+			&d.DeviceID, &d.Enabled, &d.LastSeenAt); err != nil {
+			return nil, fmt.Errorf("tasks: 扫描设备行失败：%w", err)
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("tasks: 遍历设备行失败：%w", err)
+	}
+	return out, nil
+}
+
+// DisableDevicesByDeviceID 按业务设备号禁用（登出时调用）。
+func (s *PGStore) DisableDevicesByDeviceID(ctx context.Context, userID int64, deviceID string) (int, error) {
+	if deviceID == "" {
+		return 0, nil
+	}
+	const q = `
+UPDATE push_devices SET enabled = false
+WHERE user_id = $1 AND device_id = $2 AND enabled`
+	tag, err := s.pool.Exec(ctx, q, userID, deviceID)
+	if err != nil {
+		return 0, fmt.Errorf("tasks: 按设备号禁用失败：%w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+// DisableDeviceByToken 按 token 禁用单台（平台回执 token 失效时调用）。
+func (s *PGStore) DisableDeviceByToken(ctx context.Context, token string) error {
+	const q = `UPDATE push_devices SET enabled = false WHERE token = $1`
+	if _, err := s.pool.Exec(ctx, q, token); err != nil {
+		return fmt.Errorf("tasks: 按 token 禁用失败：%w", err)
+	}
+	return nil
+}

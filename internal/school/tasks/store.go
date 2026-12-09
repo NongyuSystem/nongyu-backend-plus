@@ -47,4 +47,24 @@ type Store interface {
 
 	// SaveSyncState 写同步水位。
 	SaveSyncState(ctx context.Context, st SyncState) error
+
+	// ── 推送设备（P3）──────────────────────────────────────
+
+	// UpsertDevice 按 token 注册或改绑设备。
+	//
+	// **按 token 唯一，不是按 (user_id, token)**：同一台设备换账号登录时
+	// 必须把 token 改绑到新用户，否则旧用户登出后仍能收到新用户的推送
+	// （信息泄漏）。实现必须做到「同一个 token 只有一行」。
+	UpsertDevice(ctx context.Context, d Device) error
+
+	// ListDevices 返回某用户所有**已启用**的设备令牌。
+	ListDevices(ctx context.Context, userID int64) ([]Device, error)
+
+	// DisableDevicesByDeviceID 按业务设备号禁用令牌。
+	//
+	// 登出时调用：不这么做，推送会变成「已登出用户仍被提醒」的泄漏渠道。
+	DisableDevicesByDeviceID(ctx context.Context, userID int64, deviceID string) (int, error)
+
+	// DisableDeviceByToken 按 token 禁用单台（例如平台回执「该 token 已失效」）。
+	DisableDeviceByToken(ctx context.Context, token string) error
 }

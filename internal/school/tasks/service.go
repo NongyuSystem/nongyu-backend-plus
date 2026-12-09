@@ -29,9 +29,20 @@ type nowFunc func() time.Time
 //
 // 依赖只有一个 Store：P0 阶段不需要 webvpn 票库、不需要推送发送器，
 // 因此可以裸跑测试（这正是先做 P0 的原因）。
+//
+// P3 追加两个**可选**依赖：PushSender 与推送用的时区。
+// 两者都可为 nil——未配证书时退化为 NoopSender，业务判断不受影响。
 type Service struct {
 	store Store
 	now   nowFunc
+
+	// push 为 nil 表示推送未启用（sync 仍照常工作，只是不推）。
+	push PushSender
+	// pushLoc 是「深夜静默」判断用的时区，nil 时用 time.Local。
+	pushLoc *time.Location
+	// lastPushAt 记录每个用户上次推送时刻，用于 5 分钟节流。
+	// 放内存而不是库：节流是尽力而为的优化，重启后清空无副作用。
+	lastPushAt map[int64]time.Time
 }
 
 // New 构造 Service。store 必须非 nil。
@@ -39,12 +50,28 @@ func New(store Store) *Service {
 	if store == nil {
 		panic("tasks: New 需要非 nil 的 Store")
 	}
-	return &Service{store: store, now: time.Now}
+	return &Service{
+		store:      store,
+		now:        time.Now,
+		lastPushAt: make(map[int64]time.Time),
+	}
 }
 
 // WithClock 注入时钟（测试用）。
 func (s *Service) WithClock(now func() time.Time) *Service {
 	s.now = now
+	return s
+}
+
+// WithPush 注入推送通道。
+//
+// push 为 nil 时等同于禁用推送；装配层在未配证书时传 nil 或 NoopSender 都行，
+// 区别只是 Noop 会留一条日志便于确认「本来要推什么」。
+func (s *Service) WithPush(push PushSender, loc *time.Location) *Service {
+	s.push = push
+	if loc != nil {
+		s.pushLoc = loc
+	}
 	return s
 }
 
@@ -129,7 +156,31 @@ func (s *Service) Sync(ctx context.Context, in SyncInput) (SyncResult, error) {
 	if err := s.store.SaveSyncState(ctx, st); err != nil {
 		return res, err
 	}
+
+	// 推送是旁路：失败只记在返回结构里，不影响 sync 的成功语义。
+	if len(res.NewTaskKeys) > 0 {
+		if newItems, err := s.collectNewItems(ctx, in.UserID, res.NewTaskKeys); err == nil {
+			res.Push = s.PushNewTasks(ctx, in.UserID, newItems)
+		}
+	}
 	return res, nil
+}
+
+// collectNewItems 按 taskKey 取出本次新增的条目，供推送使用。
+//
+// 单独查而不复用 Sync 过程中的对象：Upsert 返回后对象已被 store 层规范化
+// （补 FirstSeenAt 等），再读一次能保证推的内容与板上看到的一致。
+func (s *Service) collectNewItems(ctx context.Context, userID int64, keys []string) ([]Item, error) {
+	out := make([]Item, 0, len(keys))
+	for _, k := range keys {
+		it, err := s.store.Get(ctx, userID, k)
+		if err != nil {
+			// 单条取不到不算失败：可能并发被忽略，跳过即可。
+			continue
+		}
+		out = append(out, it)
+	}
+	return out, nil
 }
 
 // buildItem 把客户端回传的一条任务翻译成 Item，并做字段校验。
@@ -318,4 +369,87 @@ func (s *Service) Board(ctx context.Context, userID int64, includeDismissed bool
 	}
 	b.SyncState = st
 	return b, nil
+}
+
+// ── 推送（P3）──────────────────────────────────────────────
+
+// RegisterDevice 注册或改绑一台推送设备。
+//
+// 改绑语义：同一 token 换账号登录时必须落到新 userID 名下（store 层按 token 唯一，
+// 用 upsert 覆盖 user_id）。否则旧账号登出后仍会收到新账号的推送。
+func (s *Service) RegisterDevice(ctx context.Context, d Device) (Device, error) {
+	if d.UserID == 0 {
+		return Device{}, errors.New("tasks: RegisterDevice 需要 userID")
+	}
+	clean, err := ValidateDevice(d)
+	if err != nil {
+		return Device{}, err
+	}
+	if err := s.store.UpsertDevice(ctx, clean); err != nil {
+		return Device{}, err
+	}
+	return clean, nil
+}
+
+// UnregisterDevice 在登出时禁用该设备的令牌。
+//
+// 不这么做的话，推送会成为「已登出用户仍被提醒」的信息泄漏渠道。
+func (s *Service) UnregisterDevice(ctx context.Context, userID int64, deviceID string) (int, error) {
+	if userID == 0 {
+		return 0, errors.New("tasks: UnregisterDevice 需要 userID")
+	}
+	return s.store.DisableDevicesByDeviceID(ctx, userID, deviceID)
+}
+
+// PushNewTasks 把本次新出现的任务推给用户的所有设备。
+//
+// 设计取舍：
+//   - **汇总成一条**通知，不是每条任务一个（否则通知栏刷屏，用户会直接关权限）；
+//   - 推送是**旁路**：任何失败都只记在 PushResult 里，绝不向上返回错误——
+//     推送发不出去不该让一次成功的同步变成失败响应；
+//   - 无设备/被节流/深夜静默时安静返回，不算错误。
+//
+// items 应只包含本次新增且未被用户忽略的条目。
+func (s *Service) PushNewTasks(ctx context.Context, userID int64, items []Item) PushResult {
+	var res PushResult
+
+	// 没有推送通道、没有新任务：直接返回（不记为失败）
+	if s.push == nil || len(items) == 0 {
+		return res
+	}
+
+	now := s.now()
+
+	// 节流判定用第一条（同一批通知视为同类）。
+	last, had := s.lastPushAt[userID]
+	var lastPtr *time.Time
+	if had {
+		v := last
+		lastPtr = &v
+	}
+	// 只拿第一条做时间窗判断：同一批的发送时刻相同。
+	if !ShouldPush(items[0], now, lastPtr, s.pushLoc) {
+		return res
+	}
+
+	devices, err := s.store.ListDevices(ctx, userID)
+	if err != nil || len(devices) == 0 {
+		return res
+	}
+
+	n := BuildNewTaskNotification(items)
+	for _, d := range devices {
+		if err := s.push.Send(ctx, d, n); err != nil {
+			res.Failed++
+			res.Reasons = append(res.Reasons, err.Error())
+			continue
+		}
+		res.Sent++
+	}
+
+	// 只有真的发出去了才更新时间戳，否则一次全失败会让后续 5 分钟都被节流。
+	if res.Sent > 0 {
+		s.lastPushAt[userID] = now
+	}
+	return res
 }
