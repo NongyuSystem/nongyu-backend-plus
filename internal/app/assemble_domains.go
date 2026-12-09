@@ -45,6 +45,7 @@ import (
 	"nongyu-backend-plus/internal/school/presence"
 	"nongyu-backend-plus/internal/school/secondclass"
 	"nongyu-backend-plus/internal/school/sites"
+	"nongyu-backend-plus/internal/school/tasks"
 	"nongyu-backend-plus/internal/server"
 	"nongyu-backend-plus/internal/skin"
 
@@ -144,6 +145,21 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	// 属后续 effort，本期不动 config 以免超出票范围。
 	presenceSvc := presence.New(infra.presenceStore, clock, presence.ModeDirect, 5*time.Minute)
 	presence.Register(engine, presenceSvc)
+
+	// 用户任务板：把 EOL 课程学习平台的作业汇总成用户可见的列表。
+	//
+	// P0 只挂 board 与 sync 两条路由，**刻意不接** webvpn 票库与推送：
+	//   - 配方端点（GET /school/tasks/recipes）属 P1，需要票库取网关票；
+	//   - 推送属 P3，需要 APNs/FCM 发送器。
+	// 这样 P0 的全部逻辑（判新、指纹、幂等、用户态隔离）都能裸跑测试，
+	// 不依赖任何外部凭据——这正是先做 P0 的原因。
+	//
+	// 存储：P0 阶段固定内存实现（重启即丢），PG 实现属 P1。
+	// 这里显式声明为接口类型，便于 P1 直接替换成 store_pg 而不动下游。
+	var tasksStore tasks.Store = tasks.NewMemoryStore()
+	tasksSvc := tasks.New(tasksStore).WithClock(clock.Now)
+	tasks.Register(engine, tasksSvc)
+	logger.Info("任务板已装配：GET /school/tasks/board + POST /school/tasks/sync（内存存储，P1 换 PG）")
 
 	// 校外访问：客户端交上来的 wengine_vpn_ticket 按用户加密保管，
 	// 后端用它经编码地址代取教务页（不需要 tgt、不需要教务 st）。
