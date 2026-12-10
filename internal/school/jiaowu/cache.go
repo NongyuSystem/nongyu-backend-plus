@@ -348,6 +348,15 @@ func (s *Service) InvalidatePublicCache(ctx context.Context, dt DataType) error 
 	if err := s.cache.Delete(ctx, cacheDataKey("", dt)); err != nil {
 		return fmt.Errorf("jiaowu: 删除公共缓存失败: %w", err)
 	}
+	// 持久层必须同步删：公共类是**全站共享键**，只删 Redis 会让
+	// 任何一个学生下次读取时从 L2 把旧数据复活——而且是复活给全校。
+	// 这条比私有类更要紧：私有类只影响一个人，公共类影响所有人。
+	//
+	// 注意 user_id 的口径：cacheDataKey 对公共类返回 "public:<dt>"，
+	// 落库时 userID 传的是调用方给的原值（公共类通常是空串或管理端传的），
+	// 所以这里用空串删——与 CacheSubmit 落库时的口径保持一致。
+	s.persistDelete(ctx, "", dt)
+
 	s.audit(ctx, "", "public_cache_invalidate", "ok", string(dt))
 	return nil
 }

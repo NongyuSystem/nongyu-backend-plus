@@ -302,6 +302,57 @@ func TestPersist_SaveStoresFullEntryNotRawPayload(t *testing.T) {
 	_ = clk
 }
 
+// 回归测试：公共类的持久层分区键必须与 Redis 键口径一致。
+//
+// 公共类在 Redis 里的键是 "public:<dt>"（cacheDataKey 丢弃了学号）。
+// 若 L2 按真实学号落库，管理端失效公共缓存时删不到（它只知道 public），
+// 旧数据会从 L2 复活给全校——比私有类的问题严重得多。
+func TestPersist_PublicDataTypeUsesSharedPartition(t *testing.T) {
+	user := "202502204"
+
+	// 不管传谁，公共类都归到同一个分区。
+	if got := persistUserID(user, DataTypeNotice); got != "public" {
+		t.Fatalf("公共类分区键应为 public，实际 %s", got)
+	}
+	if got := persistUserID("", DataTypeNotice); got != "public" {
+		t.Fatalf("公共类分区键应与调用方无关，实际 %s", got)
+	}
+	// 私有类仍按学号分区。
+	if got := persistUserID(user, DataTypeCourse); got != user {
+		t.Fatalf("私有类分区键应为学号，实际 %s", got)
+	}
+}
+
+// 公共类失效必须能删到 L2（分区键一致才能删）。
+func TestPersist_InvalidatePublicDeletesSharedPartition(t *testing.T) {
+	s, clk, _, p := newPersistTestService(t)
+	ctx := context.Background()
+	dt := DataTypeNotice
+
+	// 模拟一次公共类回传（用真实学号提交，但应归到 public 分区）。
+	if err := p.Save(ctx, PersistRecord{
+		UserID:    persistUserID("202502204", dt),
+		DataType:  string(dt),
+		Payload:   entryBytes(t, clk.Now(), `{"notices":[]}`),
+		FetchedAt: clk.Now(),
+		ExpiresAt: clk.Now().Add(30 * 24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.InvalidatePublicCache(ctx, dt); err != nil {
+		t.Fatalf("公共类失效失败：%v", err)
+	}
+
+	rec, err := p.Load(ctx, "public", dt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec != nil {
+		t.Fatal("公共类失效后 L2 仍有数据，会复活给全校")
+	}
+}
+
 // 保留期分级：稳定类半年，其它 30 天。
 func TestPersist_RetentionTiers(t *testing.T) {
 	if got := retentionOf(DataTypeCourse); got != 180*24*time.Hour {

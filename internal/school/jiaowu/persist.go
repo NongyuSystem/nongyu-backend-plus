@@ -92,12 +92,17 @@ func (s *Service) BindPersistStore(p PersistStore) {
 //
 // 失败只记日志不返回错误：持久层是「锦上添花」，
 // 它挂了不该让用户这次回传失败——Redis 已经写成功了。
+//
+// ⚠️ 落库的 user_id 用 **cacheDataKey 的口径**，不是调用方传的原始 userID：
+// 公共类（全站共享）在 Redis 里键是 "public:<dt>"，若这里按真实学号落库，
+// 管理端失效公共缓存时就删不到（它只知道 "public:<dt>"），
+// 旧数据会从 L2 复活给全校。这个口径必须与 Redis 完全一致。
 func (s *Service) persistSave(ctx context.Context, userID string, dt DataType, payload []byte, fetchedAt time.Time) {
 	if s.persist == nil {
 		return
 	}
 	rec := PersistRecord{
-		UserID:    userID,
+		UserID:    persistUserID(userID, dt),
 		DataType:  string(dt),
 		Payload:   payload,
 		FetchedAt: fetchedAt,
@@ -109,6 +114,17 @@ func (s *Service) persistSave(ctx context.Context, userID string, dt DataType, p
 	}
 }
 
+// persistUserID 把 userID 归一成与 Redis 键一致的持久层分区键。
+//
+// 公共类返回 "public"（不是学号）：它们是全站共享的一条数据，
+// 按学号落库会产生 N 份相同副本，且管理端失效时删不干净。
+func persistUserID(userID string, dt DataType) string {
+	if IsPublicDataType(dt) {
+		return "public"
+	}
+	return userID
+}
+
 // persistLoad 从持久层恢复一条缓存。
 //
 // 返回 (nil, nil) 表示库里也没有。读失败按未命中处理并记日志：
@@ -117,7 +133,8 @@ func (s *Service) persistLoad(ctx context.Context, userID string, dt DataType) *
 	if s.persist == nil {
 		return nil
 	}
-	rec, err := s.persist.Load(ctx, userID, dt)
+	// 与 persistSave 同一套分区口径：公共类查 "public"，不是学号。
+	rec, err := s.persist.Load(ctx, persistUserID(userID, dt), dt)
 	if err != nil {
 		if !errors.Is(err, ErrPersistNotFound) {
 			s.logger.Warn("缓存持久层读取失败，按未命中处理", "dataType", string(dt), "err", err)
@@ -150,7 +167,8 @@ func (s *Service) persistDelete(ctx context.Context, userID string, dt DataType)
 	if s.persist == nil {
 		return
 	}
-	if err := s.persist.Delete(ctx, userID, dt); err != nil && !errors.Is(err, ErrPersistNotFound) {
+	// 与 persistSave 同一套分区口径，否则删不到。
+	if err := s.persist.Delete(ctx, persistUserID(userID, dt), dt); err != nil && !errors.Is(err, ErrPersistNotFound) {
 		s.logger.Warn("缓存持久层删除失败", "dataType", string(dt), "err", err)
 	}
 }
