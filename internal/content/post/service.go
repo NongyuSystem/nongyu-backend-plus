@@ -50,6 +50,11 @@ type Cache interface {
 type Service struct {
 	// notify 是通知派生的窄钩子（装配层注入，可为 nil）。
 	notify NotifyHook
+	// feedHook 是「内容流同步」的窄钩子（装配层注入，可为 nil）。
+	//
+	// 用钩子而不是让帖子域 import feed：与 notify 同一条架构约束
+	// （业务域之间不互相 import，由装配层编排）。
+	feedHook FeedHook
 
 	repo        Repo
 	clock       platform.Clock
@@ -249,6 +254,16 @@ func (s *Service) Create(ctx context.Context, authorID int64, in CreateInput) (*
 		return nil, err
 	}
 	s.invalidateBoard(board)
+	// 同步进内容流（旁路：失败不影响发帖结果）。
+	s.fireFeed(func(h FeedHook) {
+		h.PostCreated(ctx, FeedEvent{
+			ID:          p.ID,
+			Title:       p.Title,
+			Body:        p.Body,
+			AuthorName:  "", // 作者名由装配层补（帖子域不查用户表）
+			PublishedAt: p.PublishedAt,
+		})
+	})
 	return p, nil
 }
 
@@ -416,6 +431,8 @@ func (s *Service) afterPostDeleted(ctx context.Context, id int64, p *Post) {
 	}
 	s.invalidateBoard(p.Board)
 	s.invalidateDetail(ctx, id)
+	// 把流里的对应条目下架（旁路：失败不影响删除结果）。
+	s.fireFeed(func(h FeedHook) { h.PostDeleted(ctx, id) })
 }
 
 // cleanupAttachments 异步清理附件对象。

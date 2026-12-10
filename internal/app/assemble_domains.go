@@ -380,6 +380,36 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	//   - 管理端挂在**独立路由组**上：全局中间件只校验会话存在与有效，
 	//     这里再叠一层 admin scope 与角色门槛。两者缺一不可——
 	//     scope 回答「这套令牌是不是给管理台签的」，role 回答「这个人够不够格」。
+	// ── 统一内容流 ────────────────────────────────────────────
+	//
+	// 把二课帖子/学校通知/农屿活动/用户帖子/广告合成一条时间线。
+	//
+	// **必须在 post / announcement 之前装配**：那两个域的写路径要通过钩子
+	// 把内容同步进流（见下方 SetFeedHook）。若 feed 晚于它们创建，
+	// 就没有 feedSvc 可供注入。
+	//
+	// 存储：配了 DATABASE_URL 走 PG（迁移 0020），否则内存。
+	// 两者行为由 feed/store/feed_pg_test.go 的契约测试锁住。
+	//
+	// 注意：**活动与广告尚未实现**（字段结构待定），
+	// sourceSpecs 里标了 implemented=false，写入会被拒绝。
+	var feedSvc *feed.Service
+	if pgPool != nil {
+		feedRepo, ferr := feedstore.NewFeedPGRepo(context.Background(), pgPool, clock.Now)
+		if ferr != nil {
+			logger.Error("内容流仓储构造失败，内容流未装配", "err", ferr.Error())
+		} else {
+			feedSvc = feed.New(feedRepo).WithClock(clock.Now)
+			feed.Register(engine, feedSvc)
+			logger.Info("内容流已装配：GET /feed + GET /feed/:id + POST /feed/secondclass/activities",
+				"store", "postgres", "search_index", feedRepo.TrgmReady())
+		}
+	} else {
+		feedSvc = feed.New(feed.NewMemoryRepo()).WithClock(clock.Now)
+		feed.Register(engine, feedSvc)
+		logger.Warn("内容流使用内存存储：未配置 DATABASE_URL，重启即丢")
+	}
+
 	announcementSvc := announcement.New(announcement.Options{
 		Repo:  repos.Announcements,
 		Clock: clock,
@@ -447,32 +477,14 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	post.RegisterReviewQueries(engine, postSvc, currentUserIDOf)
 	logger.Info("帖子域已装配：读者侧 2 条 + 会话侧 11 条（含附件上传）")
 
-	// ── 统一内容流 ────────────────────────────────────────────
+	// 把「帖子/公告 变更 → 同步进内容流」接上。
 	//
-	// 把二课帖子/学校通知/农屿活动/用户帖子/广告合成一条时间线。
-	// 读端点公开（内容本身是公共可见的），挂在 engine 上。
-	//
-	// 存储：配了 DATABASE_URL 走 PG（迁移 0020），否则内存。
-	// 两者行为由 feed/store/feed_pg_test.go 的契约测试锁住。
-	//
-	// 注意：**活动与广告尚未实现**（字段结构待定），
-	// sourceSpecs 里标了 implemented=false，写入会被拒绝。
-	// 源适配器已就位（feed.FromActivity / feed.FromAd），
-	// 将来定稿只需把 implemented 改成 true 并接上数据源。
-	if pgPool != nil {
-		feedRepo, ferr := feedstore.NewFeedPGRepo(context.Background(), pgPool, clock.Now)
-		if ferr != nil {
-			logger.Error("内容流仓储构造失败，内容流未装配", "err", ferr.Error())
-		} else {
-			feedSvc := feed.New(feedRepo).WithClock(clock.Now)
-			feed.Register(engine, feedSvc)
-			logger.Info("内容流已装配：GET /feed + GET /feed/:id",
-				"store", "postgres", "search_index", feedRepo.TrgmReady())
-		}
-	} else {
-		feedSvc := feed.New(feed.NewMemoryRepo()).WithClock(clock.Now)
-		feed.Register(engine, feedSvc)
-		logger.Warn("内容流使用内存存储：未配置 DATABASE_URL，重启即丢")
+	// 用适配器而不是让域直接依赖 feed：业务域只声明「发生了什么」，
+	// 翻译成语义字段（标题/摘要/时间）是编排层的活。
+	if feedSvc != nil {
+		postSvc.SetFeedHook(feedPostAdapter{svc: feedSvc, logger: logger})
+		announcementSvc.SetFeedHook(feedAnnouncementAdapter{svc: feedSvc, logger: logger})
+		logger.Info("内容流写侧已接上：帖子发布/删除 + 公告发布/撤回")
 	}
 
 	// 皮肤包上传 / 下载服务（issue #53 / ADR-0003、0004、0006）。

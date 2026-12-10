@@ -47,6 +47,8 @@ type Options struct {
 type Service struct {
 	// publishHook 是通知派生的窄钩子（装配层注入，可为 nil）。
 	publishHook PublishHook
+	// feedHook 是内容流同步的窄钩子（装配层注入，可为 nil）。
+	feedHook FeedHook
 
 	repo  Repo
 	clock platform.Clock
@@ -346,6 +348,8 @@ func (s *Service) Publish(ctx context.Context, id int64) (*Announcement, error) 
 	// 必须在写入成功之后触发；幂等键含 PublishRevision，
 	// 因此「撤回再重发」能再通知一次（决策-通知派生规则.md Q4）。
 	s.firePublished(ctx, a)
+	// 同步进内容流（旁路：失败不影响发布结果）。
+	s.fireFeed(func(h FeedHook) { h.AnnouncementPublished(ctx, a) })
 	return a, nil
 }
 
@@ -372,6 +376,8 @@ func (s *Service) Revoke(ctx context.Context, id int64) (*Announcement, error) {
 		return nil, err
 	}
 	s.recordAudit(ctx, "announcement.revoke", a.ID, "ok")
+	// 撤回后从内容流下架（旁路：失败不影响撤回结果）。
+	s.fireFeed(func(h FeedHook) { h.AnnouncementRemoved(ctx, a.ID) })
 	return a, nil
 }
 

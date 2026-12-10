@@ -1,6 +1,9 @@
 package post
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Actor 是一次「动作已发生」的窄事件，供装配层派生通知。
 //
@@ -41,6 +44,46 @@ type NotifyHook func(ctx context.Context, ev Actor)
 // 用 setter 而不是塞进 Options：钩子依赖 Service 自身（装配层要先建 Service
 // 才能建 notifier 的 Sink），构造期循环无法解开。装配层在两者都建好后调用一次。
 func (s *Service) SetNotifyHook(h NotifyHook) { s.notify = h }
+
+// FeedEvent 是「帖子已创建」的事实，供装配层同步进内容流。
+//
+// 与 Actor 分开定义而不是复用：Actor 表达「一个动作要产生通知」，
+// FeedEvent 表达「一条内容应该出现在流里」。两者字段与语义都不同
+// （流需要标题/正文/发布时间，通知需要动作与靶子），
+// 强行合并会让两个消费方都被迫读自己不关心的字段。
+type FeedEvent struct {
+	ID          int64
+	Title       string
+	Body        string
+	AuthorName  string
+	PublishedAt time.Time
+}
+
+// FeedHook 由装配层注入：接收「帖子已创建/已删除」的事实。
+//
+// 必须非阻塞：它在写事务提交后同步调用。进流失败**不应**让发帖失败——
+// 那是旁路能力（与通知同一条红线，见决策-通知派生规则.md Q3）。
+type FeedHook interface {
+	// PostCreated 在帖子创建成功后调用。
+	PostCreated(ctx context.Context, ev FeedEvent)
+	// PostDeleted 在帖子被删除后调用（把流里的条目下架）。
+	PostDeleted(ctx context.Context, postID int64)
+}
+
+// SetFeedHook 注入内容流钩子。允许为 nil。
+func (s *Service) SetFeedHook(h FeedHook) { s.feedHook = h }
+
+// fireFeed 是内部统一入口：nil 安全，且吞掉钩子里的 panic。
+//
+// 与 fire 同样兜一层 recover：钩子 panic 会连带把发帖请求打挂，
+// 而进流不值得让主业务失败。
+func (s *Service) fireFeed(fn func(FeedHook)) {
+	if s.feedHook == nil {
+		return
+	}
+	defer func() { _ = recover() }()
+	fn(s.feedHook)
+}
 
 // fire 是内部统一入口：nil 安全，且吞掉钩子里的 panic。
 //
