@@ -48,6 +48,13 @@ type Repo interface {
 	// FindByID 取单条（含已软删，供详情与归属判定）。
 	FindByID(ctx context.Context, id int64) (*Item, error)
 
+	// FindBySource 按 (来源类型, 上游 id) 取单条。
+	//
+	// 详情补全需要它：先读出已有条目，把详情字段合并进原 payload，
+	// 而不是整体覆盖（那会抹掉列表写入的 addr/scope/typeName 等字段）。
+	// 不存在返回 ErrNotFound。
+	FindBySource(ctx context.Context, st SourceType, sourceID int64) (*Item, error)
+
 	// MarkDeleted 软删（幂等）。源被删时调用，不物理删除。
 	MarkDeleted(ctx context.Context, id int64, at time.Time) error
 

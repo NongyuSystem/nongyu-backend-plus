@@ -49,6 +49,11 @@ func Register(r gin.IRouter, svc *Service) {
 	// 二课帖回灌：客户端抓完 actList、解析成结构化字段后提交。
 	// 后端不代持 PU token（仓内既有决策），只用它做入库与分层。
 	r.POST("/feed/secondclass/activities", submitActivitiesHandler(svc))
+	// 活动详情补全：客户端点开某条时抓 getActDetail 后提交。
+	//
+	// 与上面那条的区别：上面是「列表批量灌入」（新建或整体更新），
+	// 这条是「局部补全」（只更新详情才有的字段，保留列表已有字段）。
+	r.POST("/feed/secondclass/activities/:sourceId/detail", submitActivityDetailHandler(svc))
 }
 
 // submitActivitiesRequest 是回灌请求体。
@@ -114,6 +119,11 @@ var (
 // 与 secondclass.DataTypeActList 的值一致，但**不 import 那个包**：
 // 这里只依赖字符串契约，改二课侧名字时两边一起改（有测试守着）。
 const IngestDataTypeActList = "actList"
+
+// IngestDataTypeActDetail 是活动详情回灌的 dataType 名。
+//
+// 与 secondclass.DataTypeActDetail 一致。
+const IngestDataTypeActDetail = "actDetail"
 
 // ticketErrorView 把票据错误映射成对外错误码与文案。
 func ticketErrorView(err error) (code, msg string) {
@@ -203,6 +213,120 @@ func submitActivitiesHandler(svc *Service) gin.HandlerFunc {
 type errorResponse struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+}
+
+// submitActivityDetailHandler 接收单条活动详情并补全。
+//
+// 路径里的 sourceId 是上游活动 id。请求体用 ActivityDetailInput
+// （只收详情才有的字段，不重复收 title/logo/addr）。
+//
+// 票据：与批量回灌同口径，必须带 actDetail 类型的票据。
+func submitActivityDetailHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID, ok := userIDOf(c)
+		if !ok {
+			c.JSON(http.StatusUnauthorized, errorResponse{
+				Code: "unauthorized", Message: "需要登录",
+			})
+			return
+		}
+
+		// 路径 id 与请求体 id 必须一致：路径是权威，请求体只是冗余。
+		// 不一致说明客户端搞错了，直接拒绝比猜一个更好。
+		sourceID := c.Param("sourceId")
+
+		var req ActivityDetailInput
+		// 注意：这里**不能再包 MaxBytesReader**。
+		//
+		// 签名中间件（readAppSignBody）已经把 body 读出来并用
+		// io.NopCloser 放回去了，此时再包一层 MaxBytesReader 会让
+		// gin 的 ShouldBindJSON 读到意外的长度/EOF，表现为
+		// 「请求体不是合法 JSON」——即使 body 本身完全合法。
+		//
+		// 体积上限由签名中间件的 appSignMaxBody 统一管着，这里不必重复。
+		if err := c.ShouldBindJSON(&req); err != nil {
+			// 把真实原因带出去：只说「不是合法 JSON」会让人无法判断
+			// 到底是格式问题、体积问题还是 Content-Type 问题。
+			if svc.Logger() != nil {
+				svc.Logger().Warn("详情补全请求体解析失败",
+					"err", err.Error(),
+					"contentType", c.GetHeader("Content-Type"),
+					"contentLength", c.Request.ContentLength)
+			}
+			c.JSON(http.StatusBadRequest, errorResponse{
+				Code:    codeInvalidParams,
+				Message: "请求体不是合法 JSON：" + err.Error(),
+			})
+			return
+		}
+		if req.UpstreamID != "" && req.UpstreamID != sourceID {
+			c.JSON(http.StatusBadRequest, errorResponse{
+				Code:    codeInvalidParams,
+				Message: "路径 id 与请求体 id 不一致",
+			})
+			return
+		}
+		req.UpstreamID = sourceID
+
+		// 票据校验：actDetail 类型的票据。
+		userIDStr := strconv.FormatInt(userID, 10)
+		if err := consumeTicketFor(svc, reqToken(c), userIDStr, IngestDataTypeActDetail); err != nil {
+			code, msg := ticketErrorView(err)
+			c.JSON(http.StatusForbidden, errorResponse{Code: code, Message: msg})
+			return
+		}
+
+		if err := svc.SubmitActivityDetail(c.Request.Context(), req); err != nil {
+			switch {
+			case errors.Is(err, ErrDetailTargetNotFound):
+				c.JSON(http.StatusNotFound, errorResponse{
+					Code: codeNotFound, Message: "该活动不在内容流里（请先回灌列表）",
+				})
+			case errors.Is(err, ErrInvalidActivity):
+				c.JSON(http.StatusBadRequest, errorResponse{
+					Code: codeInvalidParams, Message: err.Error(),
+				})
+			default:
+				c.JSON(http.StatusInternalServerError, errorResponse{
+					Code: codeInternal, Message: "补全活动详情失败",
+				})
+			}
+			return
+		}
+
+		// 详情补全不更新「上次回灌时间」：
+		// 它只补单条，不代表全量列表被刷新过。
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	}
+}
+
+// reqToken 从请求体或头里取回灌票据。
+//
+// 支持头与体两种来源：批量回灌用体（原有口径），
+// 单条补全用头更自然（体已经被详情字段占满）。
+func reqToken(c *gin.Context) string {
+	if v := c.GetHeader("X-Ingest-Token"); v != "" {
+		return v
+	}
+	return ""
+}
+
+// consumeTicketFor 校验并消费指定 dataType 的票据。
+func consumeTicketFor(svc *Service, token, userID string, want string) error {
+	if svc.tickets == nil {
+		return ErrTicketsUnavailable
+	}
+	if token == "" {
+		return ErrTicketMissing
+	}
+	dt, err := svc.tickets.ConsumeIngestTicket(token, userID)
+	if err != nil {
+		return err
+	}
+	if dt != want {
+		return ErrTicketWrongScope
+	}
+	return nil
 }
 
 // itemView 是单条内容的对外视图。

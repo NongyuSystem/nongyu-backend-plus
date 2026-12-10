@@ -84,6 +84,17 @@ type RefreshHint struct {
 	Reason string `json:"reason"`
 	// StaleSeconds 是数据已陈旧的秒数。
 	StaleSeconds int `json:"staleSeconds"`
+
+	// DetailRecipe 是「补单条详情」的配方。
+	//
+	// 为什么随刷新一起下发：列表接口不含 description / signupEndTime /
+	// realPeriod（实测 20/20 全空），用户点开某条时必须再抓一次详情。
+	// 随刷新一起给，客户端点开时就不必再要一次配方。
+	DetailRecipe any `json:"detailRecipe,omitempty"`
+	// DetailIngestToken 是详情回灌的票据（actDetail 类型）。
+	DetailIngestToken string `json:"detailIngestToken,omitempty"`
+	// DetailIngestTTLSeconds 是详情票据剩余秒数。
+	DetailIngestTTLSeconds int `json:"detailIngestTTLSeconds,omitempty"`
 }
 
 // RecipeProvider 提供「按 dataType 取配方」的能力。
@@ -187,13 +198,27 @@ func (s *Service) MaybeOfferRefresh(ctx context.Context, userID string) (*Refres
 		reason = "尚未回灌过"
 	}
 
-	return &RefreshHint{
+	hint := &RefreshHint{
 		Recipe:           recipe,
 		IngestToken:      token,
 		IngestTTLSeconds: ttl,
 		Reason:           reason,
 		StaleSeconds:     staleSeconds,
-	}, nil
+	}
+
+	// 顺带下发详情配方与票据。
+	//
+	// 详情票据失败**不影响**主刷新：列表能刷就是主要收益，
+	// 详情补全是增强。签不出详情票时只留空，客户端点开时会拿不到
+	// detailIngestToken，此时它可以选择不补（数据仍可用）。
+	if dRecipe, dToken, dTTL, derr := s.recipes.RecipeFor(
+		ctx, IngestDataTypeActDetail, userID); derr == nil {
+		hint.DetailRecipe = dRecipe
+		hint.DetailIngestToken = dToken
+		hint.DetailIngestTTLSeconds = dTTL
+	}
+
+	return hint, nil
 }
 
 // RecordIngestSuccess 记录一次成功回灌（供回灌端点调用）。

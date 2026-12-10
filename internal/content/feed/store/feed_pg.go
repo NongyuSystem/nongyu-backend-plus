@@ -417,6 +417,34 @@ FROM feed_items WHERE id = $1`
 	return &it, nil
 }
 
+// FindBySource 按 (来源类型, 上游 id) 取单条。
+//
+// 详情补全用：先读已有条目再合并 payload，避免整体覆盖。
+func (r *FeedPGRepo) FindBySource(ctx context.Context, st feed.SourceType, sourceID int64) (*feed.Item, error) {
+	const q = `
+SELECT id, source_type, source_id, title, summary, cover_url,
+       feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+       (source_type = 'ad') AS sponsored
+FROM feed_items WHERE source_type = $1 AND source_id = $2 AND deleted_at IS NULL`
+
+	var it feed.Item
+	var src string
+	err := r.pool.QueryRow(ctx, q, string(st), sourceID).Scan(
+		&it.ID, &src, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
+		&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupEndAt,
+		&it.SearchText, &it.Payload,
+		&it.Sponsored,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, feed.ErrNotFound
+		}
+		return nil, fmt.Errorf("feed: 按来源查询失败：%w", err)
+	}
+	it.SourceType = feed.SourceType(src)
+	return &it, nil
+}
+
 // MarkDeleted 软删（幂等）。
 func (r *FeedPGRepo) MarkDeleted(ctx context.Context, id int64, at time.Time) error {
 	const q = `UPDATE feed_items SET deleted_at = $2 WHERE id = $1 AND deleted_at IS NULL`

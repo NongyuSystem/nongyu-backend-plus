@@ -116,8 +116,16 @@ func TestOfferWhenNeverIngested(t *testing.T) {
 	if hint.Reason == "" {
 		t.Fatal("应给出原因")
 	}
-	if rc.calls != 1 {
-		t.Fatalf("应调用一次配方提供者，实际 %d", rc.calls)
+	// 两次调用：一次列表配方、一次详情配方。
+	if rc.calls != 2 {
+		t.Fatalf("应调用两次配方提供者（列表 + 详情），实际 %d", rc.calls)
+	}
+	// 详情配方与票据也要下发
+	if hint.DetailIngestToken == "" {
+		t.Fatal("应带详情票据")
+	}
+	if hint.DetailRecipe == nil {
+		t.Fatal("应带详情配方")
 	}
 }
 

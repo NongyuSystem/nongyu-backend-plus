@@ -279,11 +279,16 @@ func (s *Service) cacheMiss(ctx context.Context, userID string, dt DataType) (ca
 
 // ingestEligibleTypes 是允许回灌的 dataType 白名单。
 //
-// 目前只有 actList：它是唯一会写进内容流（feed_items）的二课数据。
-// 将来若要回灌活动详情，应改为「actDetail 也回灌」，并同时改
-// feed 侧的入库路径——不能只在这里加一个名字。
+// actList：活动列表 → 内容流的标题级数据（列表接口不含正文）。
+// actDetail：活动详情 → 补全单条活动的 description / signupEndTime /
+//
+//	realPeriod（列表接口这三个字段实测全空）。
+//
+// 两者配套：列表先入流保证首屏快，详情按用户点击补全，
+// 补全后分层排序与全文搜索才对该条生效。
 var ingestEligibleTypes = map[DataType]bool{
-	DataTypeActList: true,
+	DataTypeActList:   true,
+	DataTypeActDetail: true,
 }
 
 // shouldIssueIngestTicket 判断该 dataType 是否应签发票据。

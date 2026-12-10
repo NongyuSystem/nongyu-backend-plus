@@ -201,6 +201,19 @@ func (r *MemoryRepo) FindByID(_ context.Context, id int64) (*Item, error) {
 	return &cp, nil
 }
 
+// FindBySource 按 (来源类型, 上游 id) 取单条。
+func (r *MemoryRepo) FindBySource(_ context.Context, st SourceType, sourceID int64) (*Item, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, it := range r.items {
+		if it.SourceType == st && it.SourceID == sourceID {
+			cp := *it
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
 // MarkDeleted 软删。
 func (r *MemoryRepo) MarkDeleted(_ context.Context, id int64, _ time.Time) error {
 	r.mu.Lock()
