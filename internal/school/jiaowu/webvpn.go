@@ -258,6 +258,12 @@ func (s *Service) FetchViaWebVPN(ctx context.Context, userID string, dt DataType
 		return FetchResult{}, fmt.Errorf("jiaowu: 该类型需要用户输入（%s），请用 basePath 自行拼装后直连", recipe.Needs)
 	}
 
+	// 这个端点会换票 + 代取上游页面，是完整的出站路径，必须限流。
+	// 它比 cache_miss 更容易被脚本滥用：客户端可以直接循环打 /fetch 而不经过缓存。
+	if !s.allowOutbound(ctx, userID, "fetch_webvpn") {
+		return FetchResult{}, ErrOutboundThrottled
+	}
+
 	// 先在网关服务端建立「该票已登录教务」的状态（用保管 tgt 换 st 回投 caslogin）。
 	// 这一步是幂等的：重复做只是刷新网关侧状态，无害。
 	// 教务会话绑在网关票上，客户端零 cookie；建完再打需登录页才不会返回登录壳。

@@ -32,6 +32,7 @@ package jiaowu
 // 单副本（当前部署形态）下是准确的；将来水平扩容时需要换成 Redis 计数。
 
 import (
+	"errors"
 	"sync"
 	"time"
 
@@ -124,6 +125,12 @@ const (
 	OutboundUserLimited   = "outbound_user_limited"
 	OutboundGlobalLimited = "outbound_global_limited"
 )
+
+// ErrOutboundThrottled 表示本次出站被限流拦下。
+//
+// 单独一个哨兵而不是复用其它错误：客户端要能区分
+// 「被限流，稍后重试即可」与「票失效/目标拒绝」——三者的用户提示完全不同。
+var ErrOutboundThrottled = errors.New("jiaowu: 出站请求过于频繁，请稍后重试")
 
 // Allow 判断这次出站是否放行，并在放行时记一次命中。
 //

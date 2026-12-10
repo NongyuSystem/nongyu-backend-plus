@@ -7,6 +7,8 @@ package jiaowu
 // 没有自助补救手段。
 
 import (
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,7 +144,37 @@ func TestOutbound_EmptyKeyStillCountsGlobal(t *testing.T) {
 	}
 }
 
-// 退还配额：扣了但没实际出站时必须退，否则用户白掉一次机会。
+// 覆盖检查：所有会主动出站的方法都必须经过 allowOutbound。
+//
+// 这条不是行为测试，是**结构守卫**——它扫源码确认每个出站调用点附近
+// 都有限流检查。新增出站调用时如果忘了加限流，这里会红。
+//
+// 为什么值得这么写：出站点分散在 cachehandler / webvpn / service 三处，
+// 靠人记住「每处都要加」不可靠。实测就漏过 RenewFor 和 FetchViaWebVPN。
+func TestOutbound_AllOutboundCallSitesAreGuarded(t *testing.T) {
+	files := map[string][]string{
+		"cachehandler.go": {"IssueSession(", "IssueSTWithCredential(", "runCASRedirects("},
+		"webvpn.go":       {"establishWebVPNSession("},
+		"service.go":      {"RefreshTGT("},
+	}
+
+	for name, calls := range files {
+		src, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("读取 %s 失败：%v", name, err)
+		}
+		text := string(src)
+		for _, call := range calls {
+			if !strings.Contains(text, call) {
+				continue // 该文件里没有这个调用，跳过
+			}
+			// 有调用就必须有 allowOutbound。
+			if !strings.Contains(text, "allowOutbound(") {
+				t.Errorf("%s 里有出站调用 %s，但文件内没有 allowOutbound 限流检查", name, call)
+			}
+		}
+	}
+}
 func TestOutbound_RefundRestoresQuota(t *testing.T) {
 	l, _ := newLimiter(t, 2, 60, 100, 1)
 

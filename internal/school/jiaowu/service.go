@@ -583,8 +583,23 @@ func (s *Service) RenewFor(ctx context.Context, userID string) {
 		s.audit(ctx, userID, "renew", "skipped_no_refresher", string(school.TargetAuth))
 		return
 	}
+	// 续期同样是后端主动打 auth 域换票，必须过出站限流。
+	//
+	// 它比 cache_miss 更隐蔽：由定时循环驱动，不受用户操作频率影响，
+	// 一旦候选规模大起来就变成持续稳定的高频出站。用户看不见这一层。
+	// 被限时不续期——旧票仍在，只是过期时刻不后推，下次请求会走 cache_miss
+	// 的即时换票路径（那里也受限流保护），不会漏。
+	if !s.allowOutbound(ctx, userID, "renew") {
+		return
+	}
 	if _, err := s.tgtRefresher.RefreshTGT(ctx, userID); err != nil {
 		// 续期失败只回喂观测周期并记审计，不覆盖已有记录（失败时保留旧票仍可用）。
+		//
+		// 失败要退还配额：RefreshTGT 在本地就失败（没保管 tgt / 解密失败）时
+		// 根本没打到 auth 域，不该占用用户的出站额度。否则连续几次本地失败
+		// 会把真正需要续期的人挤掉，导致 tgt 过期、被迫重新登录——
+		// 那是比限流出站更差的用户体验。
+		s.refundOutbound(userID)
 		s.recordLoginOutcome(false)
 		s.audit(ctx, userID, "renew", "refresh_failed", string(school.TargetAuth))
 		return

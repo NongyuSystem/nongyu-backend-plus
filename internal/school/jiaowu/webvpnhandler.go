@@ -131,6 +131,14 @@ func fetchViaWebVPNHandler(svc *Service) gin.HandlerFunc {
 //   - cache_unavailable      (503)：功能未启用（没配存储）。
 func writeWebVPNError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, ErrOutboundThrottled):
+		// 429 + Retry-After 不是必需的，但让客户端知道「等一会儿再来」。
+		// 这条与票缺失/票失效是**完全不同**的用户动作：不需要重新登录，
+		// 只需要稍后重试，所以必须单独一个码。
+		c.JSON(http.StatusTooManyRequests, errorResponse{
+			Code:    "outbound_throttled",
+			Message: "请求过于频繁，请稍后重试（这是为了保护你的学校账号不被判定为异常）",
+		})
 	case errors.Is(err, ErrWebVPNTicketMissing):
 		c.JSON(http.StatusConflict, errorResponse{
 			Code:    "webvpn_ticket_missing",
