@@ -48,15 +48,21 @@ var _ post.FeedHook = feedPostAdapter{}
 
 // PostCreated 在帖子创建成功后把条目推进流。
 func (a feedPostAdapter) PostCreated(ctx context.Context, ev post.FeedEvent) {
-	// 补作者名。查失败不阻断进流——姓名是展示细节，
-	// 丢一个姓名远好过丢一条流内容。
-	authorName := ev.AuthorName
-	if authorName == "" && a.names != nil && ev.AuthorID > 0 {
-		if name, err := a.names.NameOf(ctx, ev.AuthorID); err == nil {
+	// 解析**昵称**（不是真名）。
+	// 解析失败不阻断进流：展示名是细节，丢名字远好过丢内容。
+	//
+	// 注意即使解析失败也**不能留空后让别处回退到真名**——
+	// 这里直接给占位名，保证 payload 里永远不含真实姓名。
+	authorName := ""
+	if a.names != nil && ev.AuthorID > 0 {
+		name, err := a.names.NameOf(ctx, ev.AuthorID)
+		if err != nil {
+			if a.logger != nil {
+				a.logger.Warn("解析帖子作者昵称失败（不影响进流）",
+					"err", err.Error(), "authorID", ev.AuthorID, "postID", ev.ID)
+			}
+		} else {
 			authorName = name
-		} else if a.logger != nil {
-			a.logger.Warn("解析帖子作者名失败（不影响进流）",
-				"err", err.Error(), "authorID", ev.AuthorID, "postID", ev.ID)
 		}
 	}
 

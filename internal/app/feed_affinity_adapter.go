@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -34,10 +35,19 @@ type pgProfileProvider struct {
 	pool *pgxpool.Pool
 }
 
-// pgAuthorNameProvider 从 user_profiles 读展示名。
+// pgAuthorNameProvider 从 user_profiles 读**昵称**。
 //
-// 与 pgProfileProvider 查同一张表但用途不同，所以是两个类型：
-// 合并会让「画像」与「作者名」这两个不相干的能力耦合在一起。
+// ## 为什么必须用 nickname 而不是 name
+//
+// `name` 是来自统一身份认证的**真实姓名**。`/feed` 是所有人可见的公共流，
+// 把真名放进去等于向全校公开用户身份——这是隐私红线。
+//
+// 因此：
+//   - 优先 nickname（用户自设的展示名）；
+//   - nickname 为空时用「用户<id>」这种不可反查的标识；
+//   - **永不回退到 name**。
+//
+// 这条规则在 profileDisplayName 里统一实现，别处不要另写一份。
 type pgAuthorNameProvider struct {
 	pool *pgxpool.Pool
 }
@@ -45,21 +55,39 @@ type pgAuthorNameProvider struct {
 // 编译期断言。
 var _ AuthorNameProvider = (*pgAuthorNameProvider)(nil)
 
-// NameOf 返回用户展示名；查不到返回空串与 nil。
+// NameOf 返回用户**昵称**；nickname 为空时返回「用户<id>」。
 //
-// 查不到**不是错误**：用户可能还没同步过资料。
-// 姓名缺失只影响展示，不该让进流失败。
+// 返回值保证非空且不含真实姓名。查不到用户时同样返回占位名——
+// 调用方拿到空串会导致 payload.authorName 缺失，
+// 不如给个稳定占位符让客户端展示一致。
 func (p *pgAuthorNameProvider) NameOf(ctx context.Context, userID int64) (string, error) {
-	const q = `SELECT name FROM user_profiles WHERE user_id = $1`
-	var name string
-	err := p.pool.QueryRow(ctx, q, userID).Scan(&name)
+	const q = `SELECT nickname FROM user_profiles WHERE user_id = $1`
+	var nickname string
+	err := p.pool.QueryRow(ctx, q, userID).Scan(&nickname)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
+			// 用户还没有 profile 记录：给占位名，不报错。
+			return placeholderName(userID), nil
 		}
-		return "", fmt.Errorf("feed: 读作者名失败：%w", err)
+		return "", fmt.Errorf("feed: 读作者昵称失败：%w", err)
 	}
-	return name, nil
+	return profileDisplayName(nickname, userID), nil
+}
+
+// profileDisplayName 是「对外展示名」的唯一实现。
+//
+// 规则：有 nickname 用 nickname，否则用「用户<id>」。
+// **绝不使用真实姓名**——即使 nickname 为空也不行。
+func profileDisplayName(nickname string, userID int64) string {
+	if n := strings.TrimSpace(nickname); n != "" {
+		return n
+	}
+	return placeholderName(userID)
+}
+
+// placeholderName 生成不可反查真实身份的占位名。
+func placeholderName(userID int64) string {
+	return fmt.Sprintf("用户%d", userID)
 }
 
 // 编译期断言。

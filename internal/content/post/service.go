@@ -257,11 +257,12 @@ func (s *Service) Create(ctx context.Context, authorID int64, in CreateInput) (*
 	// 同步进内容流（旁路：失败不影响发帖结果）。
 	s.fireFeed(func(h FeedHook) {
 		h.PostCreated(ctx, FeedEvent{
-			ID:          p.ID,
-			AuthorID:    p.AuthorID,
-			Title:       p.Title,
-			Body:        p.Body,
-			AuthorName:  "", // 作者名由装配层按 AuthorID 解析（本域不查用户表）
+			ID:       p.ID,
+			AuthorID: p.AuthorID,
+			Title:    p.Title,
+			Body:     p.Body,
+			// 不传姓名：展示名由装配层按 AuthorID 解析成 nickname，
+			// 且绝不用真实姓名（见 post.FeedEvent 的注释）。
 			PublishedAt: p.PublishedAt,
 		})
 	})

@@ -53,12 +53,17 @@ func (s *Service) SetNotifyHook(h NotifyHook) { s.notify = h }
 // 强行合并会让两个消费方都被迫读自己不关心的字段。
 type FeedEvent struct {
 	ID int64
-	// AuthorID 是作者的用户 ID。帖子域只存 ID 不查用户表，
-	// 姓名由装配层按此 ID 解析（域之间不互相 import）。
+	// AuthorID 是作者的用户 ID。
+	//
+	// 帖子域只存 ID 不查用户表（域之间不互相 import），
+	// 展示名由装配层按此 ID 解析。
+	//
+	// **刻意不提供 AuthorName 字段**：展示名必须走 nickname，
+	// 而 nickname 的读取与「绝不用真名」的回退规则属于编排层职责。
+	// 如果这里留一个名字字段，很容易有人塞真实姓名进来。
 	AuthorID    int64
 	Title       string
 	Body        string
-	AuthorName  string
 	PublishedAt time.Time
 }
 
