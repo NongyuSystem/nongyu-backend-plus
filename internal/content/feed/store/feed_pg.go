@@ -151,9 +151,22 @@ func (r *FeedPGRepo) List(ctx context.Context, q feed.Query, after feed.Cursor, 
 	nowIdx := len(args)
 
 	conds = append(conds, "deleted_at IS NULL")
-	conds = append(conds, fmt.Sprintf("(expires_at IS NULL OR expires_at > $%d)", nowIdx))
 
 	hasKeyword := strings.TrimSpace(q.Keyword) != ""
+
+	// expires_at 过滤**只作用于推荐场景**（无搜索）。
+	//
+	// 为什么搜索时不加：expires_at 承载「这个内容还在不在有效期内」——
+	// 活动办完了、通知过期了。但检索的语义是「找出历史上存在过的内容」，
+	// 用户明确在搜某个词时，把已结束的都挡掉会让搜索
+	// 「搜不到明明存在的东西」。
+	//
+	// 这个 bug 是拿 2018 年的真实活动数据测出来的：
+	// 20 条全部 endTime 已过，于是搜索「篮球」返回 0 条，
+	// 而库里明明躺着两条篮球赛。
+	if !hasKeyword {
+		conds = append(conds, fmt.Sprintf("(expires_at IS NULL OR expires_at > $%d)", nowIdx))
+	}
 	// 无搜索时：已截止超过 24 小时的二课帖不展示。
 	//
 	// 为什么有搜索时保留：无搜索是「推荐」（只给现在能用的），

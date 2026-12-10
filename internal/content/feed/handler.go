@@ -41,11 +41,52 @@ const (
 
 // Register 挂载内容流路由。
 //
-// 读取内容流不需要登录（内容是公共可见的），因此挂在公开路由组上。
-// 若将来出现「仅本校可见」的内容，再按认证中间件细分。
+// 读取内容流需要登录（内容本身是公共可见的，但本仓的公开只读清单
+// publicReadablePaths 已刻意清空，所有业务内容都要求会话）。
 func Register(r gin.IRouter, svc *Service) {
 	r.GET("/feed", listHandler(svc))
 	r.GET("/feed/:id", detailHandler(svc))
+	// 二课帖回灌：客户端抓完 actList、解析成结构化字段后提交。
+	// 后端不代持 PU token（仓内既有决策），只用它做入库与分层。
+	r.POST("/feed/secondclass/activities", submitActivitiesHandler(svc))
+}
+
+// submitActivitiesRequest 是回灌请求体。
+//
+// activities 直接复用 ActivityInput：字段名与上游 actList 对齐，
+// 客户端只需把解析结果原样塞进来。
+type submitActivitiesRequest struct {
+	Activities []ActivityInput `json:"activities"`
+}
+
+func submitActivitiesHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var req submitActivitiesRequest
+		// 上限 1 MiB：单页 20 条约几十 KB，留足余量。
+		// 用 MaxBytesReader 在读取层就截断，不先读进内存再判长度。
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, errorResponse{
+				Code: codeInvalidParams, Message: "请求体不是合法 JSON 或超过 1MiB",
+			})
+			return
+		}
+
+		res, err := svc.SubmitActivities(c.Request.Context(), req.Activities)
+		if err != nil {
+			if errors.Is(err, ErrTooManyActivities) {
+				c.JSON(http.StatusBadRequest, errorResponse{
+					Code: codeInvalidParams, Message: err.Error(),
+				})
+				return
+			}
+			c.JSON(http.StatusInternalServerError, errorResponse{
+				Code: codeInternal, Message: "提交活动失败",
+			})
+			return
+		}
+		c.JSON(http.StatusOK, res)
+	}
 }
 
 // errorResponse 与其它域保持同形。

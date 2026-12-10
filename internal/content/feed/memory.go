@@ -82,9 +82,14 @@ func (r *MemoryRepo) List(_ context.Context, q Query, after Cursor, limit int) (
 
 	var out []*Item
 	for _, it := range r.items {
-		// 固定过滤：未删 + 未过期
-		if it.ExpiresAt != nil && !it.ExpiresAt.After(now) {
-			continue
+		// 注意：内存实现用 map delete 表示删除，没有 DeletedAt 字段，
+		// 所以这里不需要判 deleted_at（PG 实现要判）。
+		// 过期过滤**只作用于推荐场景**（无搜索），与 PG 实现一致。
+		// 搜索要找历史上存在过的内容，不能被 expires_at 挡掉。
+		if !hasKeyword {
+			if it.ExpiresAt != nil && !it.ExpiresAt.After(now) {
+				continue
+			}
 		}
 		// A 方案：无搜索时排除已截止超过 24 小时的二课帖
 		if !ShouldShow(it, now, hasKeyword) {
