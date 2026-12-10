@@ -82,12 +82,30 @@ func cleanStrings(in []string) []string {
 // 然后把提取到的手机号/QQ/群号从文本里删掉。
 // 只做删除不做替换成 ***：摘要里出现一堆 *** 反而难看。
 func summaryWithoutContact(desc string, contact ContactInfo) string {
+	masked := maskContacts(desc, contact)
+	if masked == "" {
+		return ""
+	}
+	// 压掉多余空白，取前 120 字作摘要。
+	masked = strings.Join(strings.Fields(masked), " ")
+	return TruncateRunes(masked, 120)
+}
+
+// maskContacts 把正文里的联系方式抹掉（等长空格），**不截断**。
+//
+// 与 summaryWithoutContact 的区别：那个还要截成 120 字摘要，
+// 这个保留全文供搜索索引用。
+//
+// 为什么搜索索引也要脱敏：search_text 是公共可查的，
+// 手机号留在里面意味着搜「15640」就能定位到具体的人。
+// 摘要干净了但索引没干净，等于没做。
+func maskContacts(desc string, contact ContactInfo) string {
 	s := strings.TrimSpace(desc)
 	if s == "" {
 		return ""
 	}
 
-	// 先把所有联系方式从原文里抹掉（等长空格，避免拼接出怪字符串）。
+	// 用等长空格替换，避免拼接出怪字符串。
 	masked := s
 	for _, v := range contact.Phones {
 		masked = strings.ReplaceAll(masked, v, " ")
@@ -98,10 +116,7 @@ func summaryWithoutContact(desc string, contact ContactInfo) string {
 	for _, v := range contact.GroupNos {
 		masked = strings.ReplaceAll(masked, v, " ")
 	}
-
-	// 再压掉多余空白，取前 120 字作摘要。
-	masked = strings.Join(strings.Fields(masked), " ")
-	return TruncateRunes(masked, 120)
+	return masked
 }
 
 var (

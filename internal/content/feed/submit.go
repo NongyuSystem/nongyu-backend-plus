@@ -295,6 +295,13 @@ func (s *Service) submitOneActivity(ctx context.Context, userID int64, via strin
 	// 摘要用去掉联系方式后的正文首段：避免把手机号放进列表页展示。
 	summary := summaryWithoutContact(a.Description, contact)
 
+	// 搜索索引也必须用**脱敏后**的正文。
+	//
+	// 这里曾经直接用 a.Description，导致手机号进了 search_text——
+	// 摘要干净了，但搜「15640」仍能检索到人。搜索索引同样是公共可查的，
+	// 不是「内部字段」。
+	searchBody := maskContacts(a.Description, contact)
+
 	it, err := BuildItem(SourceInput{
 		SourceType:  SourceSecondclassPost,
 		SourceID:    sid,
@@ -304,7 +311,7 @@ func (s *Service) submitOneActivity(ctx context.Context, userID int64, via strin
 		PublishedAt: startAt,
 		StartAt:     startAt,
 		ExpiresAt:   expiresAt,
-		BodyText:    a.Description,
+		BodyText:    searchBody,
 		SignupEndAt: signupEnd,
 		Extra:       extra,
 	})
