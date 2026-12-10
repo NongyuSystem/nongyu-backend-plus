@@ -23,51 +23,72 @@ func baseNow() time.Time {
 
 // ── 时间解析 ────────────────────────────────────────────────
 
-// TestParseFlexibleTime 验证多种格式都能解析。
+// TestParseActTimeRealSamples 用**真实抓到的样本**验证解析。
 //
-// 上游 schema 只声明 signupEndTime 是 string，没有固定格式，
-// 因此必须容错；这条测试把「我们支持哪些格式」显式记下来。
-func TestParseFlexibleTime(t *testing.T) {
-	cases := []struct {
-		raw  string
-		ok   bool
-		desc string
-	}{
-		{"2026-12-10T12:00:00+08:00", true, "RFC3339 带时区"},
-		{"2026-12-10T12:00:00Z", true, "RFC3339 UTC"},
-		{"2026-12-10 12:00:00", true, "空格分隔带秒"},
-		{"2026-12-10T12:00:00", true, "T 分隔带秒"},
-		{"2026-12-10 12:00", true, "空格分隔不带秒"},
-		{"2026-12-10", true, "只有日期"},
-		{"2026/12/10 12:00:00", true, "斜杠分隔"},
-		{"2026/12/10", true, "斜杠只有日期"},
-		{"", false, "空串"},
-		{"   ", false, "空白"},
-		{"null", false, "字面 null"},
-		{"不是时间", false, "垃圾输入"},
-		{"2026-13-45", false, "非法日期"},
+// 样本来源：2026-12-10 用账号 202502204 实调
+// POST https://jk.sicau.edu.cn/query/solrAct/v1.0.0/getActivityByName
+// 返回的 signupEndTime / startTime / endTime，20/20 条同格式。
+func TestParseActTimeRealSamples(t *testing.T) {
+	cases := []string{
+		"2018-04-19 23:30:00.0",
+		"2018-04-20 10:20:00.0",
+		"2018-10-21 12:00:00.0",
+		"2018-10-22 12:00:00.0",
+		"2018-11-15 14:00:00.0",
 	}
-
-	for _, c := range cases {
-		got, ok := ParseFlexibleTime(c.raw)
-		if ok != c.ok {
-			t.Fatalf("%s：%q 期望 ok=%v，实际 %v", c.desc, c.raw, c.ok, ok)
+	for _, raw := range cases {
+		got, ok := ParseActTime(raw)
+		if !ok {
+			t.Fatalf("真实格式必须解析成功：%q", raw)
 		}
-		if ok && got.IsZero() {
-			t.Fatalf("%s：解析成功但结果为零值", c.desc)
+		if got.IsZero() {
+			t.Fatalf("%q 解析结果为零值", raw)
+		}
+		// 校验时刻正确（2018-10-21 12:00 就是中午 12 点）
+		if raw == "2018-10-21 12:00:00.0" {
+			if got.Year() != 2018 || got.Month() != 10 || got.Day() != 21 || got.Hour() != 12 {
+				t.Fatalf("解析出的时刻不对：%v", got)
+			}
 		}
 	}
 }
 
-// TestParseFlexibleTimeKeepsTimezone 验证带时区的输入不被当成当地时间。
-func TestParseFlexibleTimeKeepsTimezone(t *testing.T) {
-	// +08:00 的 12:00 等于 UTC 的 04:00
-	got, ok := ParseFlexibleTime("2026-12-10T12:00:00+08:00")
+// TestParseActTimeRejectsOtherFormats 是「规则定死」的核心测试。
+//
+// 只认实测确认的那一种格式。其它格式一律失败——
+// 宽松匹配会让「上游格式变了」这件事被静默吞掉，而错误的时刻
+// 会被拿去判「是否已截止」，导致内容被误隐藏或误加速。
+func TestParseActTimeRejectsOtherFormats(t *testing.T) {
+	rejected := []struct{ raw, why string }{
+		{"2026-12-10T12:00:00+08:00", "RFC3339 带时区"},
+		{"2026-12-10T12:00:00Z", "RFC3339 UTC"},
+		{"2026-12-10 12:00:00", "无 .0 后缀"},
+		{"2026-12-10 12:00", "无秒"},
+		{"2026-12-10", "只有日期"},
+		{"2026/12/10 12:00:00.0", "斜杠分隔"},
+		{"2026-12-10 12:00:00.00", "两位小数"},
+		{"2026-12-10 12:00:00.123", "毫秒"},
+		{"", "空串"},
+		{"   ", "空白"},
+		{"null", "字面 null"},
+		{"不是时间", "垃圾"},
+	}
+	for _, c := range rejected {
+		if _, ok := ParseActTime(c.raw); ok {
+			t.Fatalf("%s（%q）不该被接受——规则是只认实测格式", c.why, c.raw)
+		}
+	}
+}
+
+// TestParseActTimeIsLocalTimezone 验证按本地时区（东八区）解释。
+func TestParseActTimeIsLocalTimezone(t *testing.T) {
+	got, ok := ParseActTime("2018-10-21 12:00:00.0")
 	if !ok {
 		t.Fatal("应解析成功")
 	}
-	if got.UTC().Hour() != 4 {
-		t.Fatalf("08:00 时区的 12:00 应是 UTC 04:00，实际 %s", got.UTC())
+	// 不带时区 → 按 time.Local 解释，所以本地时刻的 12 点就是 12 点
+	if got.Hour() != 12 {
+		t.Fatalf("应按本地时区解释为 12 点，实际 %d 点（%v）", got.Hour(), got)
 	}
 }
 

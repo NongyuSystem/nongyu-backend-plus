@@ -194,13 +194,13 @@ func FromAnnouncement(id int64, title, body string, pinned bool,
 // 注意：二课内容是**外部源**，由客户端回灌（见 secondclass 的缓存哲学）。
 // 这里只负责把回灌的数据转成流条目，不做任何抓取。
 //
-// signupEndRaw 是上游的 signupEndTime 原始字符串。解析交给 ParseFlexibleTime：
-// 上游没有固定格式（schema 只声明 string），解析失败时留 nil——
-// 该条会按常规处理，不隐藏也不加速。**不猜格式、不默认过期**。
+// signupEndRaw 是 actList 里的 signupEndTime 原始字符串，
+// 格式已实测确认（见 ParseActTime）。解析失败时留 nil——
+// 该条会按常规处理，不判层也不隐藏。**不猜格式、不默认过期**。
 func FromSecondclassPost(id int64, title, body, coverURL string,
 	publishedAt time.Time, signupEndRaw string) (*Item, error) {
 	var signupEnd *time.Time
-	if t, ok := ParseFlexibleTime(signupEndRaw); ok {
+	if t, ok := ParseActTime(signupEndRaw); ok {
 		signupEnd = &t
 	}
 	return BuildItem(SourceInput{

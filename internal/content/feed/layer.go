@@ -116,51 +116,45 @@ func ShouldShow(it *Item, now time.Time, hasKeyword bool) bool {
 	return it.SignupEndAt.Add(coldKeep).After(now)
 }
 
-// ParseFlexibleTime 解析上游返回的时间字符串。
+// 上游时间格式（2026-12-10 用真实账号实测确认，不是推测）
 //
-// 为什么需要「宽容」：二课 schema 里 signupEndTime 只声明了
-// {"type": ["string","null"]}，**没有固定格式**（无 pattern / format 约束）。
-// 仓内也没有真实样本可对照。因此依次尝试若干常见格式，
-// 全部失败时返回零值与 false —— 调用方应把它当作「无截止时间」处理
-// （不过滤、不衰减），而不是当作「已过期」：
-// 误把正常内容判成过期而隐藏，比不衰减糟糕得多。
+// 实测样本（20/20 条一致）：
 //
-// 顺序按「信息量从多到少」排：带时区的优先，避免先匹配到
-// 不带时区的格式而丢掉时区信息。
-func ParseFlexibleTime(raw string) (time.Time, bool) {
+//	"2018-04-19 23:30:00.0"
+//	"2018-04-20 10:20:00.0"
+//	"2018-11-15 14:00:00.0"
+//
+// 形态：`YYYY-MM-DD HH:MM:SS.0`，**21 字符定长**，末尾固定 `.0`，
+// **不带时区**（校内系统，东八区语义）。
+//
+// 为什么只认这一个格式而不做「宽容多格式」：
+// 宽松匹配会让「格式变了」这件事被静默吞掉——解析出错误时刻比解析失败更糟，
+// 因为错误时刻会被拿去判「是否已截止」，导致内容被误隐藏或误加速。
+// 宁可解析失败（该条不判层、不过滤），也不要猜。
+const actTimeLayout = "2006-01-02 15:04:05.0"
+
+// ParseActTime 解析二课 actList 里的时间字段。
+//
+// 只接受实测确认的那一种格式。空值返回 (零值, false)，
+// 由调用方按「无此时间」处理（不判层、不过滤）。
+func ParseActTime(raw string) (time.Time, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" || s == "null" {
 		return time.Time{}, false
 	}
-
-	layouts := []struct {
-		layout string
-		// hasZone 表示该格式自带时区，解析结果即为绝对时刻。
-		hasZone bool
-	}{
-		{time.RFC3339Nano, true},
-		{time.RFC3339, true},
-		{"2006-01-02T15:04:05Z07:00", true},
-		{"2006-01-02 15:04:05Z07:00", true},
-		// 不带时区的：按服务器本地时区解释。
-		// 二课是校内系统，时间都是东八区语义，用本地时区是对的。
-		{"2006-01-02 15:04:05", false},
-		{"2006-01-02T15:04:05", false},
-		{"2006-01-02 15:04", false},
-		{"2006-01-02", false},
-		{"2006/01/02 15:04:05", false},
-		{"2006/01/02 15:04", false},
-		{"2006/01/02", false},
+	// 先卡长度与分隔符，再交给 ParseInLocation。
+	// 这样「格式漂移」会明确失败，而不是被 Go 的时间解析宽松接受。
+	if len(s) != len("2006-01-02 15:04:05.0") {
+		return time.Time{}, false
 	}
-
-	for _, l := range layouts {
-		if t, err := time.ParseInLocation(l.layout, s, time.Local); err == nil {
-			// 没有时区的格式，ParseInLocation 已经按 time.Local 解释；
-			// 带时区的格式，多传 location 不影响（字符串里的时区优先）。
-			return t, true
-		}
+	if s[10] != ' ' || s[19] != '.' {
+		return time.Time{}, false
 	}
-	return time.Time{}, false
+	t, err := time.ParseInLocation(actTimeLayout, s, time.Local)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
 }
 
 // DecayWeight 返回一条内容此刻的「活跃度权重」（0~1）。
