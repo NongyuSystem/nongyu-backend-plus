@@ -79,9 +79,9 @@ type itemView struct {
 
 // listResponse 是 GET /feed 的响应。
 type listResponse struct {
-	Items    []itemView `json:"items"`
-	Next     string     `json:"next,omitempty"`
-	HasMore  bool       `json:"hasMore"`
+	Items   []itemView `json:"items"`
+	Next    string     `json:"next,omitempty"`
+	HasMore bool       `json:"hasMore"`
 }
 
 func viewOf(it *Item) itemView {

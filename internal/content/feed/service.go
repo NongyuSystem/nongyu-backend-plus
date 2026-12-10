@@ -39,9 +39,9 @@ func (s *Service) WithClock(now func() time.Time) *Service {
 
 // Page 是一页流内容。
 type Page struct {
-	Items    []*Item
-	Next     Cursor
-	HasMore  bool
+	Items   []*Item
+	Next    Cursor
+	HasMore bool
 	// Total 不做：content 流的 COUNT(*) 在几十万行时很慢，
 	// 而「无限滚动」本来就不需要总数。客户端只看 hasMore。
 }

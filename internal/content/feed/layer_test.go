@@ -202,8 +202,8 @@ func TestListLayerOrder(t *testing.T) {
 		}
 	}
 
-	in10 := now.Add(10 * time.Minute)  // 活跃
-	over1h := now.Add(-1 * time.Hour)  // 已截止但保留
+	in10 := now.Add(10 * time.Minute) // 活跃
+	over1h := now.Add(-1 * time.Hour) // 已截止但保留
 
 	mk(1, SourcePost, "普通帖子", now.Add(-1*time.Hour), false, nil)
 	mk(2, SourceSecondclassPost, "即将截止", now.Add(-1*time.Hour), false, &in10)
