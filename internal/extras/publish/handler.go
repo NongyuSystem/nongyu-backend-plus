@@ -44,7 +44,9 @@ func downloadHandler(svc *Service) gin.HandlerFunc {
 
 		// Content-Type 用白名单推断（见 ContentTypeOf），未知一律 octet-stream。
 		c.Header("Content-Type", f.ContentType)
-		// 文件名只给 basename，且用 RFC 5987 编码，避免中文/空格被截断。
+		// inline 而不是 attachment：发布产物主要是给 App 直接展示的（如底图），
+		// 让浏览器/客户端就地渲染，而不是触发一次下载。
+		// 文件名仍给全，客户端要另存时可用。
 		c.Header("Content-Disposition", contentDisposition(f.Key))
 		c.Header("Content-Length", strconv.FormatInt(f.Size, 10))
 		// 发布产物可能被同名覆盖（重新发布），让中间缓存按内容校验而不是按时间。
@@ -59,6 +61,7 @@ func downloadHandler(svc *Service) gin.HandlerFunc {
 
 // contentDisposition 生成带 RFC 5987 文件名的头。
 //
+// 用 inline（而非 attachment）：发布产物主要给 App 直接展示。
 // 只用 ASCII 的 filename 会在中文名时变成乱码或丢失扩展名，
 // 所以同时给 filename*（UTF-8）与一个保守的 ASCII 兜底名。
 func contentDisposition(key string) string {
@@ -78,7 +81,7 @@ func contentDisposition(key string) string {
 			safe = append(safe, '_')
 		}
 	}
-	return `attachment; filename="` + string(safe) + `"; filename*=UTF-8''` + rfc5987Escape(base)
+	return `inline; filename="` + string(safe) + `"; filename*=UTF-8''` + rfc5987Escape(base)
 }
 
 func lastSlash(s string) int {
