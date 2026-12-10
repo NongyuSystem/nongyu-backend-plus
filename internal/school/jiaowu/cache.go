@@ -187,6 +187,9 @@ func (s *Service) CacheGet(ctx context.Context, userID string, dt DataType, fall
 		// 坏值清掉后仍可尝试 L2。
 		if e := s.persistLoad(ctx, userID, dt); e != nil {
 			if snap, ok := s.freshnessOf(userID, dt, *e, fallback); ok {
+				// 与上面的正常 L2 路径一样回填 Redis：
+				// 坏值已经删掉了，不回填的话下次还要再走一遍 L2。
+				s.restoreToRedis(ctx, userID, dt, *e)
 				return snap, nil
 			}
 		}
