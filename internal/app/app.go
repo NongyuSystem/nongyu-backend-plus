@@ -39,6 +39,7 @@ import (
 
 	"nongyu-backend-plus/internal/app/notify"
 	"nongyu-backend-plus/internal/config"
+	"nongyu-backend-plus/internal/content/chat"
 	"nongyu-backend-plus/internal/extras/track"
 	identitylogin "nongyu-backend-plus/internal/identity/login"
 	"nongyu-backend-plus/internal/platform"
@@ -103,6 +104,11 @@ type App struct {
 	notifier *notify.Notifier
 	// trackSvc 是埋点域；关停同样要 flush（有界缓冲里的数据不能丢）。
 	trackSvc *track.Service
+	// chatHub / closeChatBus 是实时聊天 WebSocket Hub 与广播总线（未挂载时为 nil）。
+	chatHub       *chat.Hub
+	chatHubCancel context.CancelFunc
+	chatHubDone   <-chan struct{}
+	closeChatBus  func() error
 	// pgPool 是业务仓储的连接池（未配 DATABASE_URL 时为 nil）。
 	pgPool *pgxpool.Pool
 	// storeMode 如实记录四个域用的哪套实现，供 /status 报告。
@@ -135,6 +141,21 @@ func (a *App) Shutdown(timeout time.Duration) error {
 	defer cancel()
 	err := a.server.Shutdown(ctx)
 
+	// 实时聊天 Hub：http.Server.Shutdown 不等待 hijacked 的 WebSocket 连接，
+	// 因此这里主动关闭全部现存 WS 连接并等写协程与订阅退出，必须在 pgPool 关闭前完成。
+	if a.chatHubCancel != nil {
+		a.chatHubCancel()
+	}
+	if a.chatHub != nil {
+		a.chatHub.Close()
+	}
+	if a.chatHubDone != nil {
+		select {
+		case <-a.chatHubDone:
+		case <-time.After(2 * time.Second):
+		}
+	}
+
 	// 通知派生编排层：把队列里剩余事件写完再退出（旁路，失败只记日志）。
 	if a.notifier != nil {
 		a.notifier.Flush()
@@ -147,7 +168,10 @@ func (a *App) Shutdown(timeout time.Duration) error {
 	if a.pgPool != nil {
 		a.pgPool.Close()
 	}
-	// 释放外置存储连接池（Redis 未配置时 closeStore 为空）。
+	// 释放外置存储连接池（Redis 未配置时 closeStore / closeChatBus 为空）。
+	if a.closeChatBus != nil {
+		_ = a.closeChatBus()
+	}
 	if a.closeStore != nil {
 		_ = a.closeStore()
 	}

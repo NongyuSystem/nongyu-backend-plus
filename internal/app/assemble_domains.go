@@ -27,6 +27,7 @@ import (
 	"nongyu-backend-plus/internal/app/notify"
 	"nongyu-backend-plus/internal/config"
 	"nongyu-backend-plus/internal/content/announcement"
+	"nongyu-backend-plus/internal/content/chat"
 	"nongyu-backend-plus/internal/content/post"
 	"nongyu-backend-plus/internal/content/post/store"
 	"nongyu-backend-plus/internal/extras/about"
@@ -59,12 +60,16 @@ import (
 
 // domainDeps 是装配第四阶段的产物：需要挂到 App 上的运行时句柄。
 type domainDeps struct {
-	cancelRenew context.CancelFunc
-	renewDone   <-chan struct{}
-	flushDone   <-chan struct{}
-	notifier    *notify.Notifier
-	trackSvc    *track.Service
-	weatherDone <-chan struct{}
+	cancelRenew   context.CancelFunc
+	renewDone     <-chan struct{}
+	flushDone     <-chan struct{}
+	notifier      *notify.Notifier
+	trackSvc      *track.Service
+	weatherDone   <-chan struct{}
+	chatHub       *chat.Hub
+	chatHubCancel context.CancelFunc
+	chatHubDone   <-chan struct{}
+	closeChatBus  func() error
 }
 
 // buildDomains 构造并注册全部业务域路由。
@@ -647,6 +652,11 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		logger.Info("消息域已装配：端点 /messages* + 通知派生编排（已接帖子 4 触发点 / 公告发布）")
 	} else {
 		logger.Warn("消息域端点未挂载：需要 AUTH_KEY 才能要求会话")
+	}
+
+	// ── 好友与实时聊天域 ──────────────────────────────────────────
+	if err := assembleSocial(cfg, engine, id, repos, &d, httpStack, clock, objectStore, logger); err != nil {
+		return d, err
 	}
 
 	// ── 管理端路由组 ──────────────────────────────────────────────
