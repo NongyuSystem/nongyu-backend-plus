@@ -72,16 +72,40 @@ type PersistRecord struct {
 	ExpiresAt time.Time
 }
 
-// persistRetention 返回该类型的保留时长。
+// persistExpiresAt 返回该用户该类型一条缓存的**保留截止时刻**。
 //
-// 稳定类给「半年 + 宽限」：一学期约 4~5 个月，留 30 天宽限覆盖
-// 假期和学期初切换的空窗。其它类型与 Redis 的 staleMaxAge 对齐（30 天）。
-func persistRetention(dt DataType) time.Duration {
-	if IsStableDataType(dt) {
-		return 180 * 24 * time.Hour
+// 复用 semester.go 里那套「学期末 + 每用户哈希偏移」的逻辑，不另写一份：
+// 两套口径若各算各的，迟早出现「读路径认为还有效、L2 已经删了」
+// 或反之的矛盾——那正是这次要消除的。
+//
+// 三种情况：
+//
+//	稳定类 + 配了学期末 —— 与读路径**完全同一个失效时刻**（期末 + 用户偏移）。
+//	                      过了这个点读路径本来就判 miss，L2 留着也没用。
+//	其它类型            —— 取数时刻 + staleMaxAge（与 Redis 的 stale 上限对齐），
+//	                      因为它们的失效由 TTL 新鲜度窗口决定，不是学期。
+//	稳定类但没配学期末   —— 回落到 staleMaxAge。读路径在这种情况下也退化为
+//	                      按 TTL 判断（见 CacheGet 的 IsStableDataType && len(semesterEnds)>0），
+//	                      所以两边仍然一致。
+//
+// 注意多留的宽限：这里算的是「读路径判 miss 的时刻」，而清理可以稍晚一点，
+// 让 fallback=1 的旧数据回落路径仍有机会用到。加 persistGrace。
+func (s *Service) persistExpiresAt(userID string, dt DataType, fetchedAt time.Time) time.Time {
+	if IsStableDataType(dt) && len(s.semesterEnds) > 0 {
+		end := nextSemesterEndStrictlyAfter(fetchedAt, s.semesterEnds)
+		expire := end.Add(time.Duration(userOffsetDays(userID)) * 24 * time.Hour)
+		return expire.Add(persistGrace)
 	}
-	return staleMaxAge
+	return fetchedAt.Add(staleMaxAge)
 }
+
+// persistGrace 是 L2 比「读路径失效点」多留的时间。
+//
+// 为什么不直接用失效点：CacheGet 的 fallback 路径（客户端上报取数失败）
+// 允许 age ≤ staleMaxAge 的旧数据继续下发，稳定类也不例外。
+// 若 L2 在读路径刚判 miss 时就把行删了，fallback 就再也没得回。
+// 留一天足够覆盖这种回落，又不会让表长期留着没用的行。
+const persistGrace = 24 * time.Hour
 
 // BindPersistStore 接入持久层。未接入时行为与之前完全一致（只有 Redis）。
 func (s *Service) BindPersistStore(p PersistStore) {
@@ -106,7 +130,7 @@ func (s *Service) persistSave(ctx context.Context, userID string, dt DataType, p
 		DataType:  string(dt),
 		Payload:   payload,
 		FetchedAt: fetchedAt,
-		ExpiresAt: fetchedAt.Add(persistRetention(dt)),
+		ExpiresAt: s.persistExpiresAt(userID, dt, fetchedAt),
 	}
 	if err := s.persist.Save(ctx, rec); err != nil {
 		s.logger.Warn("缓存持久层写入失败（不影响本次回传）",
@@ -187,5 +211,14 @@ func (s *Service) restoreToRedis(ctx context.Context, userID string, dt DataType
 	}
 }
 
-// retentionOf 是对外的保留期查询（运维核对用）。
-func retentionOf(dt DataType) time.Duration { return persistRetention(dt) }
+// retentionOf 返回该类型的保留时长（运维核对用，仅对非稳定类有意义）。
+//
+// 稳定类的保留期取决于「写入时刻落在哪个学期」+ 用户偏移，
+// 不是固定时长——要算那个用 persistExpiresAt。
+func retentionOf(dt DataType) time.Duration {
+	if IsStableDataType(dt) {
+		// 稳定类的时长是动态的，这里只给一个名义值供日志展示。
+		return 0
+	}
+	return staleMaxAge
+}

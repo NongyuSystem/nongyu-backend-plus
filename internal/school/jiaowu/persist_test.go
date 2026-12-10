@@ -353,12 +353,61 @@ func TestPersist_InvalidatePublicDeletesSharedPartition(t *testing.T) {
 	}
 }
 
-// 保留期分级：稳定类半年，其它 30 天。
-func TestPersist_RetentionTiers(t *testing.T) {
-	if got := retentionOf(DataTypeCourse); got != 180*24*time.Hour {
-		t.Fatalf("稳定类（课表）保留期应为 180 天，实际 %v", got)
+// 保留期必须与读路径的失效判定**同源**。
+//
+// 这是这次复用的核心目的：两套口径各算各的，迟早出现
+// 「读路径认为还有效、L2 已经删了」或反之的矛盾。
+//
+// 验证方式：对稳定类，persistExpiresAt 算出的时刻应当等于
+// 「读路径判 miss 的时刻」+ persistGrace。
+func TestPersist_ExpiresAtMatchesReadPathForStable(t *testing.T) {
+	s, _, _, _ := newPersistTestService(t)
+	// 绑定学期末配置（与生产默认一致：7-10、1-10）。
+	s.semesterEnds = parseSemesterEndDates("07-10,01-10")
+	user := "202502204"
+
+	// 1 月 15 日写入 → 遇到的下一个学期末是当年 7 月 10 日。
+	fetchedAt := time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC)
+	got := s.persistExpiresAt(user, DataTypeCourse, fetchedAt)
+
+	// 读路径的失效点：7-10 + 用户偏移。
+	readExpire := nextSemesterEndStrictlyAfter(fetchedAt, s.semesterEnds).
+		Add(time.Duration(userOffsetDays(user)) * 24 * time.Hour)
+
+	want := readExpire.Add(persistGrace)
+	if !got.Equal(want) {
+		t.Fatalf("L2 保留期应与读路径同源\n  读路径失效点: %v\n  期望 expires: %v\n  实际 expires: %v",
+			readExpire, want, got)
 	}
-	if got := retentionOf(DataTypeExam); got != 30*24*time.Hour {
-		t.Fatalf("非稳定类（考试）保留期应为 30 天，实际 %v", got)
+
+	// 反向确认：L2 的删除时刻不早于读路径失效点（否则 fallback 没得回）。
+	if got.Before(readExpire) {
+		t.Fatalf("L2 保留期不应早于读路径失效点：%v < %v", got, readExpire)
 	}
+}
+
+// 稳定类但没配学期末 → 回落到 staleMaxAge（与读路径的退化行为一致）。
+func TestPersist_ExpiresAtFallsBackWithoutSemesterConfig(t *testing.T) {
+	s, _, _, _ := newPersistTestService(t)
+	// semesterEnds 为空（未配置）。
+	fetchedAt := time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC)
+	got := s.persistExpiresAt("202502204", DataTypeCourse, fetchedAt)
+	want := fetchedAt.Add(staleMaxAge)
+	if !got.Equal(want) {
+		t.Fatalf("未配学期末时应回落到 staleMaxAge，期望 %v，实际 %v", want, got)
+	}
+}
+
+// 非稳定类固定 staleMaxAge，与学期配置无关。
+func TestPersist_ExpiresAtNonStableIgnoresSemester(t *testing.T) {
+	s, _, _, _ := newPersistTestService(t)
+	s.semesterEnds = parseSemesterEndDates("07-10,01-10")
+	fetchedAt := time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC)
+
+	got := s.persistExpiresAt("202502204", DataTypeExam, fetchedAt)
+	want := fetchedAt.Add(staleMaxAge)
+	if !got.Equal(want) {
+		t.Fatalf("非稳定类应固定 staleMaxAge，期望 %v，实际 %v", want, got)
+	}
+	_ = retentionOf
 }
