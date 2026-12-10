@@ -273,6 +273,23 @@ func (s *Service) cacheMiss(ctx context.Context, userID string, dt DataType, dec
 
 		// 私有类：下发学生自己的网关票，并每次重新预热网关侧教务会话。
 		// 客户端是纯执行器（拿票直连、不做 CAS），不预热会拿到 1841 字节登录页。
+		//
+		// 顺序要紧：**先确认有票，再消耗出站配额**。
+		// 反过来的话，没交过票的请求（根本没换票、零出站）也会吃掉配额，
+		// 让真正需要换票的用户被提前限流——这是实测出来的坑。
+		ticketCookies, hasTicket := s.webvpnTicketOnly(ctx, userID)
+		if !hasTicket {
+			s.audit(ctx, userID, "cache_miss", "vpn_ticket_missing", string(school.TargetWebvpn))
+			return resp // session=unavailable, cookies=[]
+		}
+
+		// 有票才出站，出站必须过限流。
+		// 被限时不发 CAS 请求，但仍把票给客户端——它自己直连只需网关票，
+		// 不需要后端预热（会拿到登录壳，由客户端自己重新登录）。
+		if !s.allowOutbound(ctx, userID, "cache_miss") {
+			resp.Cookies = ticketCookies
+			return resp
+		}
 		cookies, casOK := s.webvpnCookiesForClient(ctx, userID)
 		if len(cookies) == 0 {
 			s.audit(ctx, userID, "cache_miss", "vpn_ticket_missing", string(school.TargetWebvpn))
@@ -293,8 +310,16 @@ func (s *Service) cacheMiss(ctx context.Context, userID string, dt DataType, dec
 		s.audit(ctx, userID, "cache_miss", "session_unavailable", string(school.TargetJiaowu))
 		return resp
 	}
+	// IssueSession 会用保管的 tgt 走一次教务登录，是出站行为，同样要限流。
+	// 被限时不换票：只下发地址，客户端可自行用校内网络直接访问教务。
+	if !s.allowOutbound(ctx, userID, "cache_miss") {
+		return resp
+	}
 	cookies, err := s.sessions.IssueSession(ctx, userID)
 	if err != nil || len(cookies) == 0 {
+		// 换票失败（常见原因：没保管 tgt）时把配额退回去——
+		// 这次实际上没有对教务造成任何负载，不该占用用户的额度。
+		s.refundOutbound(userID)
 		s.audit(ctx, userID, "cache_miss", "session_unavailable", string(school.TargetJiaowu))
 		return resp
 	}
@@ -303,6 +328,13 @@ func (s *Service) cacheMiss(ctx context.Context, userID string, dt DataType, dec
 	s.audit(ctx, userID, "cache_miss", "session_ok", string(school.TargetJiaowu))
 	return resp
 }
+
+// publicFetchAccountKey 是公共类出站限流用的固定 key。
+//
+// 不用学号的原因：公共类走全站共享的取数账号，学校侧观察到的是那一个账号。
+// 一百个学生查同一页，被看到的仍是「一个账号打了一百次」，
+// 按学号分别计数等于没有限额。用固定串让所有公共类出站共享同一个配额。
+const publicFetchAccountKey = "__public_fetch_account__"
 
 // publicCacheMiss 处理公共类（全站共有页）的未命中：凭据全部来自取数账号池，
 // 不碰请求学生的 tgt/网关票，因此所有学生拿到的是同一份凭据、写同一份全局缓存。
@@ -329,9 +361,22 @@ func (s *Service) publicCacheMiss(ctx context.Context, resp cacheMissResponse, d
 		s.audit(ctx, "", "cache_miss_public", "no_account", string(dt))
 		return resp
 	}
+	// 公共类同样会出站（换 st + CAS 三跳），必须限流。
+	//
+	// key 用固定串而不是学号：这是**全站共享的取数账号**，
+	// 学校侧看到的是那一个管理员账号的行为，按学号限流毫无意义——
+	// 一百个学生查同一页，被观察到的仍然是一个账号打了一百次。
+	// 所以公共类只受全局限额约束（key 传固定串 → 单学号维度独立计数）。
+	if !s.allowOutbound(ctx, publicFetchAccountKey, "cache_miss_public") {
+		resp.Code = "fetch_throttled"
+		resp.Message = "公共服务请求过于频繁，请稍后再试"
+		return resp
+	}
 	// 用池账号的整套 auth cookie 换 st，再用池账号的网关票建网关侧教务会话。
 	st, err := s.fetchST.IssueSTWithCredential(ctx, acct.CookieHeader)
 	if err != nil {
+		// 换票失败说明没真正打到教务，退还配额。
+		s.refundOutbound(publicFetchAccountKey)
 		_ = s.fetchAccounts.MarkFailure(ctx, acct.ID)
 		resp.Code = "fetch_account_st_failed"
 		resp.Message = "公共服务取数账号换票失败，请联系管理员"

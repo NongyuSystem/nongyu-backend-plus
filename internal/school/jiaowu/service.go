@@ -58,6 +58,9 @@ type Service struct {
 	// 为 nil 时公共类 cache_miss 回 fetch_account_unavailable，绝不回退到学生自己
 	// 的凭据（那会让公共数据按人分叉）。
 	fetchAccounts FetchAccountPool
+	// outbound 限制后端**主动打教务**的频率（换票/CAS 三跳）。
+	// 为 nil 时不限流（仅测试场景；生产必须注入，见 outbound_limiter.go 的说明）。
+	outbound *OutboundLimiter
 	// fetchST 用取数账号的整套 cookie 换 st（公共类建网关侧会话用）。
 	fetchST FetchAccountSTIssuer
 	// semesterEnds 是稳定类缓存的学期末切换日（MM-DD），由 BindSemesterEndDates 注入。
@@ -129,6 +132,43 @@ func (s *Service) BindJiaowuSTIssuer(i JiaowuSTIssuer) {
 // BindFetchAccountPool 接入公共类取数账号池（管理员维护）。
 func (s *Service) BindFetchAccountPool(p FetchAccountPool) {
 	s.fetchAccounts = p
+}
+
+// BindOutboundLimiter 接入出站限流器。
+//
+// 必须在装配层注入：未注入时**不做限流**（只用于测试），
+// 生产漏注入等于把「防学校风控」这条防线整个拿掉，所以装配层是强制的。
+func (s *Service) BindOutboundLimiter(l *OutboundLimiter) {
+	s.outbound = l
+}
+
+// refundOutbound 退还一次出站配额。
+//
+// 只在「配额已扣、但实际没有产生出站请求」时调用（例如换票在本地就失败了）。
+// 不退还会让用户白掉一次额度。
+func (s *Service) refundOutbound(userID string) {
+	if s.outbound == nil {
+		return
+	}
+	s.outbound.Refund(userID)
+}
+
+// allowOutbound 判断这次出站机会是否放行。
+//
+// key 用学号：教务侧看到的就是学号，限流口径必须与之对齐。
+// 未注入限流器时一律放行（测试场景）。
+func (s *Service) allowOutbound(ctx context.Context, userID, action string) bool {
+	if s.outbound == nil {
+		return true
+	}
+	d := s.outbound.Allow(userID)
+	if d.Allowed {
+		return true
+	}
+	// 拒绝要留痕：审计里记下是哪个维度超的限，便于运维判断
+	// 是单个账号在刷还是全站总量过高。
+	s.audit(ctx, userID, action, d.Reason, string(school.TargetJiaowu))
+	return false
 }
 
 // BindFetchAccountSTIssuer 接入「取数账号整套 cookie 换 st」的能力。

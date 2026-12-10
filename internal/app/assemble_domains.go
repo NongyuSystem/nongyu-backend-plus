@@ -90,6 +90,19 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	jiaowuSvc := jiaowu.NewWithAccel(infra.doer, infra.tickets, infra.cipher, clock, logger, cfg.AccelEnabled)
 	jiaowuSvc.BindRenewScheduler(scheduler)
 	jiaowuSvc.BindAuditStore(auditStore)
+	// 出站限流：防止后端主动打教务（换票 / CAS 三跳）的频率被学校侧
+	// 观察成异常行为。这是**不可逆风险**的防线——被封之后没有补救手段，
+	// 所以宁可保守。缓存只能挡重复请求，挡不住「查很多不同数据」。
+	jiaowuSvc.BindOutboundLimiter(jiaowu.NewOutboundLimiter(jiaowu.LimiterOptions{
+		Clock:         clock,
+		PerUserLimit:  cfg.OutboundPerUserLimit,
+		PerUserWindow: time.Duration(cfg.OutboundPerUserWindowMin) * time.Minute,
+		GlobalLimit:   cfg.OutboundGlobalLimit,
+		GlobalWindow:  time.Duration(cfg.OutboundGlobalWindowMin) * time.Minute,
+	}))
+	logger.Info("教务出站限流已启用",
+		"per_user", fmt.Sprintf("%d 次 / %d 分钟", cfg.OutboundPerUserLimit, cfg.OutboundPerUserWindowMin),
+		"global", fmt.Sprintf("%d 次 / %d 分钟", cfg.OutboundGlobalLimit, cfg.OutboundGlobalWindowMin))
 	// 稳定类（课表/成绩等）缓存到学期末才失效；日期由管理员配置，按用户哈希偏移防雪崩。
 	jiaowuSvc.BindSemesterEndDates(cfg.SemesterEndDates)
 

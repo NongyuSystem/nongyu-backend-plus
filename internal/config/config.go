@@ -41,6 +41,18 @@ type Config struct {
 	LogLevel string
 	// ShutdownTimeoutSec 是优雅关停等待在途请求的最长秒数。
 	ShutdownTimeoutSec int
+
+	// 出站限流：限制后端主动打学校系统（教务换票 / CAS 三跳）的频率。
+	//
+	// 这是「防被学校判定为异常用户」的防线——该风险**不可逆**（被封没有
+	// 自助解封手段），所以宁可保守。缓存只能挡重复请求，挡不住
+	// 「查很多不同数据」，所以必须单独限。
+	//
+	// 两个维度：单学号（防单账号刷）与全局（防总量异常）。
+	OutboundPerUserLimit     int
+	OutboundPerUserWindowMin int
+	OutboundGlobalLimit      int
+	OutboundGlobalWindowMin  int
 	// TicketKey 是 Cipher 实现对票据做封装所用的密钥。
 	// 生产必须显式配置；缺项时回落到仅用于本地开发的占位值（保证无 .env 也能起服务）。
 	TicketKey string
@@ -167,6 +179,11 @@ func Load() (Config, error) {
 		AppEnv:             envOr("APP_ENV", "dev"),
 		LogLevel:           envOr("LOG_LEVEL", "info"),
 		ShutdownTimeoutSec: envIntOr("SHUTDOWN_TIMEOUT_SEC", 10),
+
+		OutboundPerUserLimit:     envIntOr("OUTBOUND_PER_USER_LIMIT", 10),
+		OutboundPerUserWindowMin: envIntOr("OUTBOUND_PER_USER_WINDOW_MIN", 60),
+		OutboundGlobalLimit:      envIntOr("OUTBOUND_GLOBAL_LIMIT", 60),
+		OutboundGlobalWindowMin:  envIntOr("OUTBOUND_GLOBAL_WINDOW_MIN", 1),
 		// 缺项有安全默认值：占位密钥 + 5 秒超时 + 空白名单。
 		TicketKey:               envOr("TICKET_KEY", placeholderTicketKey),
 		HTTPTimeoutSec:          envIntOr("HTTP_TIMEOUT_SEC", 5),

@@ -72,6 +72,19 @@ func (s *Service) webvpnCookiesForClient(ctx context.Context, userID string) ([]
 	return cookies, true
 }
 
+// webvpnTicketOnly 只取网关票，**不建立 CAS 会话**。
+//
+// 与 webvpnCookiesForClient 的唯一区别：它不发任何出站请求。
+// 用在「出站被限流」的降级路径上——仍然把票交给客户端，让客户端自己的
+// 网关会话去访问（可能拿到登录壳，由客户端重新登录），而不是整个失败。
+func (s *Service) webvpnTicketOnly(ctx context.Context, userID string) ([]IssuedCookie, bool) {
+	ticket, err := s.webvpnTicketOf(ctx, userID)
+	if err != nil {
+		return nil, false
+	}
+	return []IssuedCookie{{Name: gatewayTicketCookieName, Value: ticket}}, true
+}
+
 // WebVPNTicketStore 保管客户端交来的网关票（加密后按 userID 存）。
 type WebVPNTicketStore interface {
 	Put(ctx context.Context, userID string, ticket string, expiresAt time.Time) error
