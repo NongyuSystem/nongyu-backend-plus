@@ -72,6 +72,9 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 把池挂到 infra 上，供后续装配点复用（教务缓存持久层需要它）。
+	// 只传引用，不转移所有权：关闭仍由 App.Shutdown 负责。
+	infra.pgPool = pgPool
 	logger.Info("业务仓储已装配", "mode", string(repos.Mode))
 
 	// ⑤ 审计持久层：配了 DATABASE_URL 才启用，否则审计只写 slog。
@@ -97,28 +100,30 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 	}
 
 	a := &App{
-		cfg:           cfg,
-		engine:        engine,
-		server:        httpStack.server,
-		caps:          httpStack.caps,
-		cancelRenew:   domains.cancelRenew,
-		renewDone:     domains.renewDone,
-		flushDone:     domains.flushDone,
-		weatherDone:   domains.weatherDone,
-		closeStore:    infra.closeTickets,
-		cache:         infra.cache,
-		pgAudit:       pgAudit,
-		identityStore: idDeps.store,
-		sessionCache:  idDeps.sessionCache,
-		notifier:      domains.notifier,
-		trackSvc:      domains.trackSvc,
-		chatHub:       domains.chatHub,
-		chatHubCancel: domains.chatHubCancel,
-		chatHubDone:   domains.chatHubDone,
-		closeChatBus:  domains.closeChatBus,
-		pgPool:        pgPool,
-		storeMode:     repos.Mode,
-		logger:        logger,
+		cfg:                cfg,
+		engine:             engine,
+		server:             httpStack.server,
+		caps:               httpStack.caps,
+		cancelRenew:        domains.cancelRenew,
+		renewDone:          domains.renewDone,
+		flushDone:          domains.flushDone,
+		persistPurgeDone:   domains.persistPurgeDone,
+		cancelPersistPurge: domains.cancelPersistPurge,
+		weatherDone:        domains.weatherDone,
+		closeStore:         infra.closeTickets,
+		cache:              infra.cache,
+		pgAudit:            pgAudit,
+		identityStore:      idDeps.store,
+		sessionCache:       idDeps.sessionCache,
+		notifier:           domains.notifier,
+		trackSvc:           domains.trackSvc,
+		chatHub:            domains.chatHub,
+		chatHubCancel:      domains.chatHubCancel,
+		chatHubDone:        domains.chatHubDone,
+		closeChatBus:       domains.closeChatBus,
+		pgPool:             pgPool,
+		storeMode:          repos.Mode,
+		logger:             logger,
 	}
 
 	logAssembled(cfg, logger, infra, idDeps, pgAudit)

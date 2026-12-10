@@ -62,16 +62,19 @@ import (
 
 // domainDeps 是装配第四阶段的产物：需要挂到 App 上的运行时句柄。
 type domainDeps struct {
-	cancelRenew   context.CancelFunc
-	renewDone     <-chan struct{}
-	flushDone     <-chan struct{}
-	notifier      *notify.Notifier
-	trackSvc      *track.Service
-	weatherDone   <-chan struct{}
-	chatHub       *chat.Hub
-	chatHubCancel context.CancelFunc
-	chatHubDone   <-chan struct{}
-	closeChatBus  func() error
+	cancelRenew context.CancelFunc
+	renewDone   <-chan struct{}
+	flushDone   <-chan struct{}
+	// persistPurgeDone 是缓存持久层清理循环的结束信号（未启用持久层时为 nil）。
+	persistPurgeDone   <-chan struct{}
+	cancelPersistPurge context.CancelFunc
+	notifier           *notify.Notifier
+	trackSvc           *track.Service
+	weatherDone        <-chan struct{}
+	chatHub            *chat.Hub
+	chatHubCancel      context.CancelFunc
+	chatHubDone        <-chan struct{}
+	closeChatBus       func() error
 }
 
 // buildDomains 构造并注册全部业务域路由。
@@ -103,6 +106,23 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	logger.Info("教务出站限流已启用",
 		"per_user", fmt.Sprintf("%d 次 / %d 分钟", cfg.OutboundPerUserLimit, cfg.OutboundPerUserWindowMin),
 		"global", fmt.Sprintf("%d 次 / %d 分钟", cfg.OutboundGlobalLimit, cfg.OutboundGlobalWindowMin))
+
+	// 缓存持久层（L2）：配了数据库才启用。
+	//
+	// 作用：Redis 丢数据时数据还在库里，学生不必重新去教务取，
+	// 后端也不必再换票（那既是学校侧可见的异常行为，也是用户可感知的等待）。
+	// 没配 DATABASE_URL 时退化为只有 Redis，行为与改动前完全一致。
+	if p := jiaowustore.NewPersist(infra.pgPool); p != nil {
+		jiaowuSvc.BindPersistStore(p)
+		logger.Info("教务缓存持久层已启用（Redis 丢失可恢复）")
+		// 定期清理过期行。用 ticker 而不是引 cron 依赖：
+		// 本仓已有同样模式（审计 flush），不值得为一个定时器加库。
+		// 用自己的 ctx（而不是后面定时循环那个 renewCtx）：清理与续期
+		// 是两件互不相干的事，共用一个 ctx 会让关停顺序变得难以推理。
+		purgeCtx, cancelPurge := context.WithCancel(context.Background())
+		d.cancelPersistPurge = cancelPurge
+		d.persistPurgeDone = runPersistPurge(purgeCtx, p, logger)
+	}
 	// 稳定类（课表/成绩等）缓存到学期末才失效；日期由管理员配置，按用户哈希偏移防雪崩。
 	jiaowuSvc.BindSemesterEndDates(cfg.SemesterEndDates)
 

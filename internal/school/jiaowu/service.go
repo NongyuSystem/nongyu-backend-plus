@@ -61,6 +61,9 @@ type Service struct {
 	// outbound 限制后端**主动打教务**的频率（换票/CAS 三跳）。
 	// 为 nil 时不限流（仅测试场景；生产必须注入，见 outbound_limiter.go 的说明）。
 	outbound *OutboundLimiter
+	// persist 是缓存持久层（L2）。为 nil 时行为与之前完全一致（只有 Redis）。
+	// 接入后：Redis 未命中会回表，Redis 丢数据也不会让学生重新去教务取。
+	persist PersistStore
 	// fetchST 用取数账号的整套 cookie 换 st（公共类建网关侧会话用）。
 	fetchST FetchAccountSTIssuer
 	// semesterEnds 是稳定类缓存的学期末切换日（MM-DD），由 BindSemesterEndDates 注入。

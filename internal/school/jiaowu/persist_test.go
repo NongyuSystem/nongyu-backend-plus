@@ -1,0 +1,313 @@
+package jiaowu
+
+// 缓存持久层（L2）的守护测试。
+//
+// 核心场景只有三个，但每一个都关系到「Redis 丢了数据用户会不会受影响」：
+//
+//  1. Redis 未命中 + L2 命中 → 应返回数据（这是持久层存在的全部意义）
+//  2. L2 命中后要回填 Redis（否则每次请求都回表，持久层反而拖慢）
+//  3. 缓存失效时要同步删 L2（否则旧数据被「复活」）
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"testing"
+	"time"
+)
+
+// memPersist 是 PersistStore 的内存实现。
+type memPersist struct {
+	rows    map[string]PersistRecord
+	saveErr error
+	loadErr error
+	delErr  error
+	purgeN  int
+}
+
+func newMemPersist() *memPersist {
+	return &memPersist{rows: map[string]PersistRecord{}}
+}
+
+func (m *memPersist) key(userID, dt string) string { return userID + "|" + dt }
+
+func (m *memPersist) Save(_ context.Context, rec PersistRecord) error {
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	m.rows[m.key(rec.UserID, rec.DataType)] = rec
+	return nil
+}
+
+func (m *memPersist) Load(_ context.Context, userID string, dt DataType) (*PersistRecord, error) {
+	if m.loadErr != nil {
+		return nil, m.loadErr
+	}
+	rec, ok := m.rows[m.key(userID, string(dt))]
+	if !ok {
+		return nil, nil
+	}
+	return &rec, nil
+}
+
+func (m *memPersist) Delete(_ context.Context, userID string, dt DataType) error {
+	if m.delErr != nil {
+		return m.delErr
+	}
+	delete(m.rows, m.key(userID, string(dt)))
+	return nil
+}
+
+func (m *memPersist) PurgeExpired(_ context.Context, now time.Time, limit int) (int, error) {
+	n := 0
+	for k, rec := range m.rows {
+		if n >= limit {
+			break
+		}
+		if rec.ExpiresAt.Before(now) {
+			delete(m.rows, k)
+			n++
+		}
+	}
+	m.purgeN += n
+	return n, nil
+}
+
+// newPersistTestService 造一个配了 Redis(fake) + L2(mem) 的 Service。
+func newPersistTestService(t *testing.T) (*Service, *fakeClock, *memCache, *memPersist) {
+	t.Helper()
+	clk := newFakeClock()
+	cache := newMemCache(clk.Now)
+	p := newMemPersist()
+	s := &Service{
+		clock:   clk,
+		cache:   cache,
+		persist: p,
+		logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	return s, clk, cache, p
+}
+
+func entryBytes(t *testing.T, fetchedAt time.Time, payload string) []byte {
+	t.Helper()
+	e := cachedEntry{
+		Payload:   json.RawMessage(payload),
+		FetchedAt: fetchedAt,
+	}
+	raw, err := json.Marshal(e)
+	if err != nil {
+		t.Fatalf("序列化失败：%v", err)
+	}
+	return raw
+}
+
+// 核心场景：Redis 没数据，但 L2 有 —— 必须命中，而不是 cache_miss。
+func TestPersist_RedisMissFallsBackToL2(t *testing.T) {
+	s, clk, cache, p := newPersistTestService(t)
+	user := "202502204"
+
+	// Redis 空；L2 里有一条刚写入的课表。
+	payload := `{"courses":[{"name":"高等数学"}]}`
+	if err := p.Save(context.Background(), PersistRecord{
+		UserID:    user,
+		DataType:  string(DataTypeCourse),
+		Payload:   entryBytes(t, clk.Now(), payload),
+		FetchedAt: clk.Now(),
+		ExpiresAt: clk.Now().Add(180 * 24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	snap, err := s.CacheGet(context.Background(), user, DataTypeCourse, false)
+	if err != nil {
+		t.Fatalf("L2 有数据时不应 miss，实际：%v", err)
+	}
+	if string(snap.Payload) != payload {
+		t.Fatalf("payload 不符：%s", snap.Payload)
+	}
+
+	// 应已回填 Redis，让下次请求走快路径。
+	raw, err := cache.Get(context.Background(), cacheDataKey(user, DataTypeCourse))
+	if err != nil || len(raw) == 0 {
+		t.Fatalf("L2 命中后应回填 Redis，实际 raw=%d err=%v", len(raw), err)
+	}
+}
+
+// L2 也没有 → 仍是 cache_miss（不能因为接了持久层就假装有数据）。
+func TestPersist_BothMissIsStillMiss(t *testing.T) {
+	s, _, _, _ := newPersistTestService(t)
+	if _, err := s.CacheGet(context.Background(), "u1", DataTypeCourse, false); !errors.Is(err, ErrCacheMiss) {
+		t.Fatalf("两边都没有时应是 ErrCacheMiss，实际：%v", err)
+	}
+}
+
+// L2 的数据过期了，同样要 miss —— 持久层不是「永不失效」。
+func TestPersist_L2RespectsFreshness(t *testing.T) {
+	s, clk, _, p := newPersistTestService(t)
+	user := "202502204"
+
+	// 考试类不是稳定类，TTL 30 分钟。写一条 2 小时前的。
+	old := clk.Now().Add(-2 * time.Hour)
+	if err := p.Save(context.Background(), PersistRecord{
+		UserID:    user,
+		DataType:  string(DataTypeExam),
+		Payload:   entryBytes(t, old, `{"exams":[]}`),
+		FetchedAt: old,
+		ExpiresAt: old.Add(30 * 24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.CacheGet(context.Background(), user, DataTypeExam, false); !errors.Is(err, ErrCacheMiss) {
+		t.Fatalf("超出新鲜度窗口应 miss，实际：%v", err)
+	}
+}
+
+// 失效必须同步删 L2，否则旧数据会被「复活」。
+func TestPersist_InvalidateDeletesL2(t *testing.T) {
+	s, clk, _, p := newPersistTestService(t)
+	user := "202502204"
+	ctx := context.Background()
+
+	// 先让 L2 有数据。
+	if err := p.Save(ctx, PersistRecord{
+		UserID:    user,
+		DataType:  string(DataTypeCourse),
+		Payload:   entryBytes(t, clk.Now(), `{"old":true}`),
+		FetchedAt: clk.Now(),
+		ExpiresAt: clk.Now().Add(180 * 24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.CacheInvalidate(ctx, user, DataTypeCourse); err != nil {
+		t.Fatalf("失效失败：%v", err)
+	}
+
+	// L2 里不该再有这条。
+	if _, err := p.Load(ctx, user, DataTypeCourse); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := p.Load(ctx, user, DataTypeCourse)
+	if rec != nil {
+		t.Fatal("失效后 L2 仍有数据，会导致旧数据被复活")
+	}
+
+	// 再读应该 miss。
+	if _, err := s.CacheGet(ctx, user, DataTypeCourse, false); !errors.Is(err, ErrCacheMiss) {
+		t.Fatalf("失效后应 miss，实际：%v", err)
+	}
+}
+
+// 持久层故障不能让请求失败：降级为只有 Redis。
+func TestPersist_StoreErrorDegradesGracefully(t *testing.T) {
+	s, clk, cache, p := newPersistTestService(t)
+	user := "202502204"
+	ctx := context.Background()
+
+	// Redis 有数据。
+	if err := cache.Set(ctx, cacheDataKey(user, DataTypeCourse),
+		entryBytes(t, clk.Now(), `{"ok":true}`), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	// L2 读取直接报错。
+	p.loadErr = errors.New("db down")
+
+	snap, err := s.CacheGet(ctx, user, DataTypeCourse, false)
+	if err != nil {
+		t.Fatalf("L2 故障不应影响 L1 命中：%v", err)
+	}
+	if string(snap.Payload) != `{"ok":true}` {
+		t.Fatalf("payload 不符：%s", snap.Payload)
+	}
+}
+
+// 写入时 L2 失败也不能让回传失败（Redis 已经成功了）。
+func TestPersist_SaveErrorDoesNotFailSubmit(t *testing.T) {
+	s, _, _, p := newPersistTestService(t)
+	validator, err := NewSchemaValidator()
+	if err != nil {
+		t.Fatalf("构造 schema 校验器失败：%v", err)
+	}
+	s.schema = validator
+	user := "202502204"
+	p.saveErr = errors.New("db down")
+
+	// course 的 payload 必须是数组（schema 规定），元素至少要 courseName。
+	body := `{"payload":[{"courseName":"高等数学"}],"success":true,"schemaVersion":1}`
+	if _, err := s.CacheSubmit(context.Background(), user, DataTypeCourse, []byte(body)); err != nil {
+		t.Fatalf("L2 写入失败不应让回传失败：%v", err)
+	}
+	// 确认 Redis 确实写成功了（这才叫「降级」而不是「两边都没写」）。
+	if _, err := s.CacheGet(context.Background(), user, DataTypeCourse, false); err != nil {
+		t.Fatalf("Redis 应写入成功：%v", err)
+	}
+}
+
+// 回归测试：写入 L2 的必须是完整 entry，不是纯 payload。
+//
+// 早先 CacheSubmit 把 in.Payload（纯数组）存进 L2，而 persistLoad 按
+// cachedEntry 结构解码 —— 解码失败被静默当作 miss，持久层等于白接。
+// 单测当时没抓到（测试手工构造了正确的 entry），端到端才暴露。
+//
+// 这条测试走真实的 CacheSubmit 路径，然后**直接看 L2 里存了什么**。
+func TestPersist_SaveStoresFullEntryNotRawPayload(t *testing.T) {
+	s, clk, _, p := newPersistTestService(t)
+	validator, err := NewSchemaValidator()
+	if err != nil {
+		t.Fatalf("构造 schema 校验器失败：%v", err)
+	}
+	s.schema = validator
+	user := "202502204"
+	ctx := context.Background()
+
+	body := `{"payload":[{"courseName":"回归测试课"}],"success":true,"schemaVersion":1}`
+	if _, err := s.CacheSubmit(ctx, user, DataTypeCourse, []byte(body)); err != nil {
+		t.Fatalf("提交失败：%v", err)
+	}
+
+	rec, err := p.Load(ctx, user, DataTypeCourse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec == nil {
+		t.Fatal("L2 里没有记录")
+	}
+
+	// 必须是能解码成 cachedEntry 的完整结构。
+	var entry cachedEntry
+	if err := json.Unmarshal(rec.Payload, &entry); err != nil {
+		t.Fatalf("L2 存的不是完整 entry，解码失败：%v", err)
+	}
+	if entry.FetchedAt.IsZero() {
+		t.Fatal("L2 里缺少 fetchedAt，读回来时无法判新鲜度")
+	}
+	if len(entry.Payload) == 0 {
+		t.Fatal("L2 里缺少 payload 内容")
+	}
+
+	// 清空 Redis，确认能从 L2 读回来（这才是持久层的全部意义）。
+	if err := s.cache.Delete(ctx, cacheDataKey(user, DataTypeCourse)); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.CacheGet(ctx, user, DataTypeCourse, false)
+	if err != nil {
+		t.Fatalf("Redis 清空后应从 L2 恢复，实际：%v", err)
+	}
+	if string(snap.Payload) != `[{"courseName":"回归测试课"}]` {
+		t.Fatalf("恢复的内容不符：%s", snap.Payload)
+	}
+	_ = clk
+}
+
+// 保留期分级：稳定类半年，其它 30 天。
+func TestPersist_RetentionTiers(t *testing.T) {
+	if got := retentionOf(DataTypeCourse); got != 180*24*time.Hour {
+		t.Fatalf("稳定类（课表）保留期应为 180 天，实际 %v", got)
+	}
+	if got := retentionOf(DataTypeExam); got != 30*24*time.Hour {
+		t.Fatalf("非稳定类（考试）保留期应为 30 天，实际 %v", got)
+	}
+}

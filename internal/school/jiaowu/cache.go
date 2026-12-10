@@ -162,6 +162,18 @@ func (s *Service) CacheGet(ctx context.Context, userID string, dt DataType, fall
 		return CacheSnapshot{}, err
 	}
 	if len(raw) == 0 {
+		// L1（Redis）未命中：回 L2 持久层找。
+		//
+		// 这是持久层存在的意义——Redis 丢数据（重建/淘汰/flush）时，
+		// 数据还在库里，用户不必重新去教务取，后端也不必再换票。
+		if entry := s.persistLoad(ctx, userID, dt); entry != nil {
+			// 判定新鲜度用的是 FetchedAt，与 L1 命中走完全相同的规则。
+			if snap, ok := s.freshnessOf(userID, dt, *entry, fallback); ok {
+				// 顺手回填 L1，让后续请求走快路径。
+				s.restoreToRedis(ctx, userID, dt, *entry)
+				return snap, nil
+			}
+		}
 		return CacheSnapshot{}, ErrCacheMiss
 	}
 
@@ -172,9 +184,26 @@ func (s *Service) CacheGet(ctx context.Context, userID string, dt DataType, fall
 		if derr := s.cache.Delete(ctx, cacheDataKey(userID, dt)); derr != nil {
 			s.logger.Warn("清除坏缓存失败", "dataType", string(dt), "err", derr)
 		}
+		// 坏值清掉后仍可尝试 L2。
+		if e := s.persistLoad(ctx, userID, dt); e != nil {
+			if snap, ok := s.freshnessOf(userID, dt, *e, fallback); ok {
+				return snap, nil
+			}
+		}
 		return CacheSnapshot{}, ErrCacheMiss
 	}
 
+	if snap, ok := s.freshnessOf(userID, dt, entry, fallback); ok {
+		return snap, nil
+	}
+	return CacheSnapshot{}, ErrCacheMiss
+}
+
+// freshnessOf 判断一条缓存记录是否还能下发，并给出快照。
+//
+// 抽成独立函数是为了让 L1（Redis）与 L2（持久层）**共用同一套新鲜度规则**——
+// 两边各写一份迟早会漂移，出现「Redis 判 miss、库里判命中」这种诡异行为。
+func (s *Service) freshnessOf(userID string, dt DataType, entry cachedEntry, fallback bool) (CacheSnapshot, bool) {
 	age := s.clock.Now().Sub(entry.FetchedAt)
 	if age < 0 {
 		// fetchedAt 在未来（时钟回拨或外部写入）：当成刚写入，避免负年龄绕过上限。
@@ -182,11 +211,11 @@ func (s *Service) CacheGet(ctx context.Context, userID string, dt DataType, fall
 	}
 
 	if fallback {
-		// 回落路径：只受 7 天硬上限约束。
+		// 回落路径：只受 staleMaxAge 硬上限约束。
 		if age > staleMaxAge {
-			return CacheSnapshot{}, ErrCacheMiss
+			return CacheSnapshot{}, false
 		}
-		return snapshotOf(entry, true), nil
+		return snapshotOf(entry, true), true
 	}
 
 	// 正常路径：判断缓存是否还「新鲜」。
@@ -197,16 +226,16 @@ func (s *Service) CacheGet(ctx context.Context, userID string, dt DataType, fall
 	if dt.TTL() == ttlNone {
 		// 显式判断而不是靠 `age > -1ns` 恒真：后者虽然结果相同，
 		// 但让人误以为「数据过期」，掩盖了「这个类型压根不缓存」这个设计意图。
-		return CacheSnapshot{}, ErrCacheMiss
+		return CacheSnapshot{}, false
 	}
 	if IsStableDataType(dt) && len(s.semesterEnds) > 0 {
 		if stableCacheExpired(s.clock.Now(), entry.FetchedAt, userID, s.semesterEnds) {
-			return CacheSnapshot{}, ErrCacheMiss
+			return CacheSnapshot{}, false
 		}
 	} else if age > dt.TTL() {
-		return CacheSnapshot{}, ErrCacheMiss
+		return CacheSnapshot{}, false
 	}
-	return snapshotOf(entry, false), nil
+	return snapshotOf(entry, false), true
 }
 
 // CacheSubmit 校验并写入一次回传。
@@ -255,6 +284,15 @@ func (s *Service) CacheSubmit(ctx context.Context, userID string, dt DataType, b
 		return CacheSnapshot{}, fmt.Errorf("jiaowu: 写缓存失败: %w", err)
 	}
 
+	// 同时落持久层。放在 Redis 写成功之后：
+	// Redis 都写不进去时再写库没有意义，而且会让 L2 里出现「L1 没有」的
+	// 不一致状态（下次读仍会命中 L2，行为上是好的，但排查时会困惑）。
+	//
+	// 存的是**完整的 entry 字节**（与 Redis 里那份完全一致），
+	// 不是 in.Payload。早先存纯 payload 导致 L2 读回来时按 entry 结构
+	// 解码失败、静默降级为 miss——单测覆盖不到，端到端才暴露。
+	s.persistSave(ctx, userID, dt, raw, entry.FetchedAt)
+
 	s.audit(ctx, userID, "cache_submit", "ok", string(dt))
 	return snapshotOf(entry, false), nil
 }
@@ -289,6 +327,10 @@ func (s *Service) CacheInvalidate(ctx context.Context, userID string, dt DataTyp
 		s.audit(ctx, userID, "cache_invalidate", "delete_failed", string(dt))
 		return fmt.Errorf("jiaowu: 删除缓存失败: %w", err)
 	}
+
+	// 持久层必须同步删：否则下次读 L1 未命中、L2 命中，
+	// 旧数据被「复活」，用户看到「点了刷新还是旧数据」——比不刷新更困惑。
+	s.persistDelete(ctx, userID, dt)
 
 	s.audit(ctx, userID, "cache_invalidate", "ok", string(dt))
 	return nil

@@ -1,0 +1,173 @@
+package jiaowu
+
+// 缓存持久层（L2）：把回传数据同时落 Postgres，Redis 丢失时从库里恢复。
+//
+// ## 为什么需要它
+//
+// 现有实现只把回传数据放在 Redis（30 天 TTL）。Redis 一旦丢数据——
+// 容器重建、内存淘汰、误 flush、TTL 到期——学生就得重新去教务取一遍。
+// 而「重新取」意味着 cache_miss → 后端换票（CAS 三跳）→ 客户端打教务，
+// 这既是学校侧能观察到的异常行为，也是用户可感知的等待。
+//
+// 稳定类（课表/成绩/进度/排名/培养方案/学籍）一学期内基本不变，
+// 让它们因为 Redis 丢失而重取，代价高且完全没必要。
+//
+// ## 与 Redis 的分工
+//
+//	L1 Redis     —— 热读。命中就直接返回，不回表。
+//	L2 Postgres  —— 冷备。只有 L1 未命中时才查。
+//
+// 写入时**两边都写**（Redis 失败不阻塞 PG，PG 失败不阻塞 Redis）：
+// 任何一边挂了都不影响正常读写，只是退化为单层。
+//
+// ## 为什么不干脆用 PG 替掉 Redis
+//
+// Redis 的读延迟比 PG 低一个数量级，且高频读取不该给主库加压力。
+// PG 在这里的角色是「不会丢的存档」，不是「主存储」。
+//
+// ## 保质期
+//
+// 按数据语义分级，不是统一一个数字：
+//
+//	stable（学期内不变）  —— 保留到学期末 + 宽限 30 天（约半年）
+//	其它                  —— 保留 30 天（与 Redis 的 staleMaxAge 对齐）
+//
+// 已出分的成绩这类「历史定值」实际永远不会再变，但按学期滚动清理
+// 比按「永不删除」更安全：万一教务改分（补考、成绩更正），
+// 下学期自然重取，不会让用户永远看到旧值。
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+// PersistStore 是缓存持久层的契约。
+//
+// 只依赖接口不绑 pgx：测试可注入内存实现，装配层注入 PG 实现。
+type PersistStore interface {
+	// Save 写入或覆盖一条缓存记录。
+	// expiresAt 是保留截止时刻，过期的记录由清理任务删除。
+	Save(ctx context.Context, rec PersistRecord) error
+	// Load 读一条缓存记录。不存在时返回 (nil, nil)——不是错误。
+	Load(ctx context.Context, userID string, dt DataType) (*PersistRecord, error)
+	// Delete 删除一条（缓存失效时同步删，避免 L2 复活已失效的数据）。
+	Delete(ctx context.Context, userID string, dt DataType) error
+	// PurgeExpired 删除已过保留期的记录，返回删除条数。
+	PurgeExpired(ctx context.Context, now time.Time, limit int) (int, error)
+}
+
+// PersistRecord 是持久层的一行。
+type PersistRecord struct {
+	UserID string
+	// DataType 是受控词表里的类型名（不是 DataType 枚举，便于跨版本读取）。
+	DataType string
+	// Payload 是客户端回传并校验通过的结构化 JSON（原样字节）。
+	Payload []byte
+	// FetchedAt 是数据在教务侧的取数时刻，由客户端回传时声明。
+	// 判定「新鲜度」用它，不是入库时刻。
+	FetchedAt time.Time
+	// ExpiresAt 是保留截止时刻（按数据分级算出）。
+	ExpiresAt time.Time
+}
+
+// persistRetention 返回该类型的保留时长。
+//
+// 稳定类给「半年 + 宽限」：一学期约 4~5 个月，留 30 天宽限覆盖
+// 假期和学期初切换的空窗。其它类型与 Redis 的 staleMaxAge 对齐（30 天）。
+func persistRetention(dt DataType) time.Duration {
+	if IsStableDataType(dt) {
+		return 180 * 24 * time.Hour
+	}
+	return staleMaxAge
+}
+
+// BindPersistStore 接入持久层。未接入时行为与之前完全一致（只有 Redis）。
+func (s *Service) BindPersistStore(p PersistStore) {
+	s.persist = p
+}
+
+// persistSave 把一次回传同时写进持久层。
+//
+// 失败只记日志不返回错误：持久层是「锦上添花」，
+// 它挂了不该让用户这次回传失败——Redis 已经写成功了。
+func (s *Service) persistSave(ctx context.Context, userID string, dt DataType, payload []byte, fetchedAt time.Time) {
+	if s.persist == nil {
+		return
+	}
+	rec := PersistRecord{
+		UserID:    userID,
+		DataType:  string(dt),
+		Payload:   payload,
+		FetchedAt: fetchedAt,
+		ExpiresAt: fetchedAt.Add(persistRetention(dt)),
+	}
+	if err := s.persist.Save(ctx, rec); err != nil {
+		s.logger.Warn("缓存持久层写入失败（不影响本次回传）",
+			"dataType", string(dt), "err", err)
+	}
+}
+
+// persistLoad 从持久层恢复一条缓存。
+//
+// 返回 (nil, nil) 表示库里也没有。读失败按未命中处理并记日志：
+// 不能因为持久层抖动就让请求失败，那比 cache_miss 更糟。
+func (s *Service) persistLoad(ctx context.Context, userID string, dt DataType) *cachedEntry {
+	if s.persist == nil {
+		return nil
+	}
+	rec, err := s.persist.Load(ctx, userID, dt)
+	if err != nil {
+		if !errors.Is(err, ErrPersistNotFound) {
+			s.logger.Warn("缓存持久层读取失败，按未命中处理", "dataType", string(dt), "err", err)
+		}
+		return nil
+	}
+	if rec == nil {
+		return nil
+	}
+	var entry cachedEntry
+	if err := json.Unmarshal(rec.Payload, &entry); err != nil {
+		s.logger.Warn("持久层内容无法解析，忽略", "dataType", string(dt), "err", err)
+		return nil
+	}
+	// 以库里的 FetchedAt 为准：它记录的是取数时刻，不是入库时刻。
+	if entry.FetchedAt.IsZero() {
+		entry.FetchedAt = rec.FetchedAt
+	}
+	return &entry
+}
+
+// ErrPersistNotFound 表示持久层里没有这条记录（不是故障）。
+var ErrPersistNotFound = errors.New("jiaowu: 持久层无此记录")
+
+// persistDelete 在缓存失效时同步删除持久层记录。
+//
+// 必须删：否则用户主动失效后，下一次读会从 L2 把旧数据「复活」出来，
+// 表现为「点了刷新还是旧数据」——比不刷新更让人困惑。
+func (s *Service) persistDelete(ctx context.Context, userID string, dt DataType) {
+	if s.persist == nil {
+		return
+	}
+	if err := s.persist.Delete(ctx, userID, dt); err != nil && !errors.Is(err, ErrPersistNotFound) {
+		s.logger.Warn("缓存持久层删除失败", "dataType", string(dt), "err", err)
+	}
+}
+
+// restoreToRedis 把持久层的数据写回 Redis（L1 未命中、L2 命中时调用）。
+//
+// 写回失败不影响本次返回：数据已经从 L2 读到了，直接给用户即可。
+// 下次请求还会再走一次 L2，代价可接受。
+func (s *Service) restoreToRedis(ctx context.Context, userID string, dt DataType, entry cachedEntry) {
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		return
+	}
+	if err := s.cache.Set(ctx, cacheDataKey(userID, dt), raw, redisRetention); err != nil {
+		s.logger.Warn("持久层数据回填 Redis 失败", "dataType", string(dt), "err", err)
+	}
+}
+
+// retentionOf 是对外的保留期查询（运维核对用）。
+func retentionOf(dt DataType) time.Duration { return persistRetention(dt) }

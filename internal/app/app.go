@@ -91,10 +91,13 @@ type App struct {
 	renewDone   <-chan struct{}
 	renewOnce   sync.Once
 	flushDone   <-chan struct{}
-	weatherDone <-chan struct{}
-	closeStore  func() error
-	cache       *platform.RedisCache
-	pgAudit     *mail.PGAuditStore
+	// persistPurgeDone 是教务缓存持久层清理循环的结束信号。
+	persistPurgeDone   <-chan struct{}
+	cancelPersistPurge context.CancelFunc
+	weatherDone        <-chan struct{}
+	closeStore         func() error
+	cache              *platform.RedisCache
+	pgAudit            *mail.PGAuditStore
 	// 身份域资源（未配置 DATABASE_URL 时为 nil）
 	identityStore *identitystore.PGIdentityStore
 	sessionCache  *platform.RedisSessionCache
@@ -194,6 +197,16 @@ func (a *App) stopRenew() {
 		if a.flushDone != nil {
 			select {
 			case <-a.flushDone:
+			case <-time.After(2 * time.Second):
+			}
+		}
+		// 等缓存持久层清理循环退出（独立 ctx，需先 cancel）。
+		if a.persistPurgeDone != nil {
+			if a.cancelPersistPurge != nil {
+				a.cancelPersistPurge()
+			}
+			select {
+			case <-a.persistPurgeDone:
 			case <-time.After(2 * time.Second):
 			}
 		}

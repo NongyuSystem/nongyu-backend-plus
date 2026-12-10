@@ -17,6 +17,8 @@ import (
 	"nongyu-backend-plus/internal/platform"
 	"nongyu-backend-plus/internal/platform/objectstore"
 	"nongyu-backend-plus/internal/platform/pg"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // infraDeps 是装配第一阶段产出的外部能力集合。
@@ -32,6 +34,9 @@ type infraDeps struct {
 	doer          platform.HTTPDoer
 	outboundDoer  string // "real" / "mock"，仅用于启动日志
 	clock         platform.Clock
+	// pgPool 供需要直接访问数据库的装配点复用（如教务缓存持久层）。
+	// 为 nil 表示未配置 DATABASE_URL。生命周期归 App，**不要在这里关它**。
+	pgPool *pgxpool.Pool
 }
 
 // buildInfra 一次装配全部外部能力。
