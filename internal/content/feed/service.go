@@ -21,6 +21,11 @@ const (
 type Service struct {
 	repo Repo
 	now  func() time.Time
+
+	// 画像能力（装配层注入，可为 nil —— 未装配时推荐相关方法返回错误）。
+	affinity AffinityRepo
+	profiles ProfileProvider
+	keywords KeywordProvider
 }
 
 // New 构造 Service。

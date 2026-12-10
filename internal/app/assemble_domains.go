@@ -400,13 +400,34 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 			logger.Error("内容流仓储构造失败，内容流未装配", "err", ferr.Error())
 		} else {
 			feedSvc = feed.New(feedRepo).WithClock(clock.Now)
+			// 画像：偏好存储 + 用户学院专业 + 专业关键词。
+			// 三者都就位才能算冷启动偏好；缺任一个时画像能力降级为不可用
+			// （/feed/affinity 会返回 503，而不是给错的推荐）。
+			affinityRepo := feedstore.NewAffinityPGRepo(pgPool, clock.Now)
+			kwRepo := feedstore.NewPGKeywordRepo(pgPool)
+			feedSvc = feedSvc.WithAffinity(feed.AffinityOptions{
+				Repo:     affinityRepo,
+				Profiles: &pgProfileProvider{pool: pgPool},
+				Keywords: &pgKeywordProvider{
+					repo:   kwRepo,
+					fallbk: newMemoryKeywordProvider(),
+				},
+			})
 			feed.Register(engine, feedSvc)
-			logger.Info("内容流已装配：GET /feed + GET /feed/:id + POST /feed/secondclass/activities",
+			feed.RegisterAffinity(engine, feedSvc)
+			logger.Info("内容流已装配：GET /feed + GET /feed/:id + POST /feed/secondclass/activities + 画像 4 条",
 				"store", "postgres", "search_index", feedRepo.TrgmReady())
 		}
 	} else {
 		feedSvc = feed.New(feed.NewMemoryRepo()).WithClock(clock.Now)
+		// 无 PG 时用内存画像存储与内置关键词表：本地开发仍能跑通推荐逻辑。
+		feedSvc = feedSvc.WithAffinity(feed.AffinityOptions{
+			Repo:     feed.NewMemoryAffinityRepo().WithClock(clock.Now),
+			Profiles: nil, // 没有身份库，走纯先验
+			Keywords: newMemoryKeywordProvider(),
+		})
 		feed.Register(engine, feedSvc)
+		feed.RegisterAffinity(engine, feedSvc)
 		logger.Warn("内容流使用内存存储：未配置 DATABASE_URL，重启即丢")
 	}
 
