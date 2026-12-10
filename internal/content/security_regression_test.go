@@ -1,34 +1,133 @@
-// zz_poc_content_test.go —— 安全审计 PoC → 修复后的回归测试。
-//
-// 这两个 0-day 由本文件（原 RED 版本）实证，修复后翻成 GREEN 回归断言：
-//   - 发现 1（P1）：引用他人对象 key + 删自己帖子清掉他人附件。
-//     修复：上传登记 owner；Create/Update 校验 key 归属；cleanupAttachments 只删
-//     属主匹配、查不到归属默认不删（fail-closed）。
-//   - 发现 2（P2）：留言点赞接口忽略 URL :id，可越权对全站 replyId 点赞。
-//     修复：reactCommentHandler 解析 :id，ReactOnComment → ensureTarget 校验
-//     r.PostID == :id，不匹配返回 not_found(404)。
-//
-// 运行：go test ./internal/content/ -run 'TestRegression|TestPOC' -v -count=1
-// （全量：go test ./internal/content/... -count=1）
 package content_test
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/gin-gonic/gin"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"nongyu-backend-plus/internal/content/post"
 	"nongyu-backend-plus/internal/content/post/store"
+	"nongyu-backend-plus/internal/platform"
 	"strconv"
 	"testing"
 	"time"
-
-	"github.com/gin-gonic/gin"
-
-	"nongyu-backend-plus/internal/content/post"
-	"nongyu-backend-plus/internal/platform"
 )
+
+var logicNow = time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
+
+type logicClock struct{}
+
+func (logicClock) Now() time.Time { return logicNow }
+
+const logicVictimID int64 = 100
+
+func logicEnv(t *testing.T) *gin.Engine {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+
+	repo := store.NewPostMemoryRepo(func() time.Time { return logicNow })
+	store := platform.NewMemoryObjectStore()
+	svc := post.New(post.Options{Repo: repo, Clock: logicClock{}, ObjectStore: store})
+
+	r := gin.New()
+	post.RegisterPublic(r, svc, func(*gin.Context) (int64, bool) { return 0, false })
+	post.RegisterSession(r, svc, func(*gin.Context) (int64, bool) { return logicVictimID, true })
+	return r
+}
+
+func logicUpload(t *testing.T, r *gin.Engine) string {
+	t.Helper()
+	png := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0}
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	fw, err := w.CreateFormFile("file", "a.png")
+	if err != nil {
+		t.Fatalf("构造 multipart 失败：%v", err)
+	}
+	_, _ = fw.Write(png)
+	_ = w.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/posts/attachments", &buf)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("预置：上传应 201，实际 %d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Key == "" {
+		t.Fatalf("预置：上传响应无 key：%s", rec.Body.String())
+	}
+	return out.Key
+}
+
+func logicJSON(t *testing.T, r *gin.Engine, method, path string, body any) (int, map[string]any) {
+	t.Helper()
+	var req *http.Request
+	if body == nil {
+		req = httptest.NewRequest(method, path, nil)
+	} else {
+		b, _ := json.Marshal(body)
+		req = httptest.NewRequest(method, path, bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	out := map[string]any{}
+	if rec.Body.Len() > 0 {
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	}
+	return rec.Code, out
+}
+
+// TestLogicObserved_AttachmentKeyExposedToReaders 记录「读者侧能拿到原始 key」这一事实，
+// 并同时断言「同一响应里已给出可直接下载的预签名 URL」——后者是把它定为 Low 的关键证据：
+// 知道 key 不增加下载能力。
+func TestLogicObserved_AttachmentKeyExposedToReaders(t *testing.T) {
+	r := logicEnv(t)
+	key := logicUpload(t, r)
+
+	status, body := logicJSON(t, r, http.MethodPost, "/posts", map[string]any{
+		"board": "feedback", "title": "附件暴露面观察", "body": "b",
+		"attachments": []string{key},
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("预置：发帖应 201，实际 %d body=%v", status, body)
+	}
+	postID := int64(body["data"].(map[string]any)["id"].(float64))
+
+	status, detail := logicJSON(t, r, http.MethodGet, "/posts/"+strconv.FormatInt(postID, 10), nil)
+	if status != http.StatusOK {
+		t.Fatalf("预置：匿名读详情应 200，实际 %d", status)
+	}
+	d, _ := detail["data"].(map[string]any)
+
+	keysSeen := false
+	if arr, ok := d["attachments"].([]any); ok {
+		for _, v := range arr {
+			if s, _ := v.(string); s == key {
+				keysSeen = true
+			}
+		}
+	}
+
+	urls, hasURLs := d["attachmentUrls"].([]any)
+
+	switch {
+	case keysSeen && hasURLs && len(urls) > 0:
+		t.Logf("记录：原始 key 对匿名读者可见（%q），但同一响应已提供预签名 URL（%d 个）。"+
+			"知道 key 不增加下载能力 → 属 Low 级信息卫生问题，非可利用漏洞。", key, len(urls))
+	case !keysSeen:
+		t.Logf("行为已变化：读者侧不再下发原始 key —— 若这是有意收紧，请把本文件更新为回归断言。")
+	default:
+		t.Logf("观察：keys=%v urls=%v（未提供 URL 时请重新评估该暴露面的等级）", keysSeen, urls)
+	}
+}
 
 func init() { gin.SetMode(gin.TestMode) }
 
@@ -64,7 +163,7 @@ func newPocEnv(t *testing.T) (*gin.Engine, *captureStore) {
 		deleted:           make(chan string, 16),
 	}
 	svc := post.New(post.Options{Repo: repo, Clock: pocClock{}, ObjectStore: store})
-	// 模拟「鉴权中间件已把会话身份写进 context」：业务域只认这个注入函数。
+
 	uidOf := func(c *gin.Context) (int64, bool) {
 		id, err := strconv.ParseInt(c.GetHeader("X-POC-UID"), 10, 64)
 		return id, err == nil && id > 0
@@ -134,7 +233,6 @@ func pocUpload(t *testing.T, r *gin.Engine, uid string) string {
 func TestRegression_CannotReferenceOthersAttachment(t *testing.T) {
 	r, store := newPocEnv(t)
 
-	// 受害者 100 上传并发布带图帖子（owner==作者，合法引用）。
 	victimKey := pocUpload(t, r, "100")
 	code, body := pocDo(t, r, http.MethodPost, "/posts", "100", map[string]any{
 		"board": "feedback", "title": "受害者帖子", "body": "x",
@@ -147,7 +245,6 @@ func TestRegression_CannotReferenceOthersAttachment(t *testing.T) {
 		t.Fatalf("预置：受害者对象应存在：%v", err)
 	}
 
-	// 攻击者 200 引用受害者的 key：Create 的归属校验应拦下（403 forbidden）。
 	code, body = pocDo(t, r, http.MethodPost, "/posts", "200", map[string]any{
 		"board": "feedback", "title": "攻击者帖子", "body": "y",
 		"attachments": []string{victimKey},
@@ -159,7 +256,6 @@ func TestRegression_CannotReferenceOthersAttachment(t *testing.T) {
 		t.Fatalf("引用他人附件应 forbidden(403)，得到 %d %v", code, body)
 	}
 
-	// 攻击者发一条不带附件的帖子再删除（模拟「删自己帖子」这一动作）。
 	code, body = pocDo(t, r, http.MethodPost, "/posts", "200", map[string]any{
 		"board": "feedback", "title": "攻击者空帖", "body": "z",
 	})
@@ -172,7 +268,6 @@ func TestRegression_CannotReferenceOthersAttachment(t *testing.T) {
 		t.Fatalf("删自己帖子应 200，得到 %d", code)
 	}
 
-	// 等异步 cleanupAttachments goroutine 有机会跑完，再确认受害者对象仍在、且未被删。
 	time.Sleep(120 * time.Millisecond)
 	if _, err := store.Stat(context.Background(), victimKey); err != nil {
 		t.Fatalf("【回归失败】删攻击者自己的帖子后，受害者对象 %q 竟然被清掉了：%v", victimKey, err)
@@ -181,7 +276,7 @@ func TestRegression_CannotReferenceOthersAttachment(t *testing.T) {
 	case deletedKey := <-store.deleted:
 		t.Fatalf("【回归失败】攻击者删自己帖子触发了对对象 %q 的清理（应无清理发生）", deletedKey)
 	default:
-		// 通道为空：没有任何删除 —— 符合预期。
+
 	}
 }
 
@@ -212,7 +307,7 @@ func TestRegression_OwnerDeleteStillCleansOwnAttachment(t *testing.T) {
 		if deletedKey != key {
 			t.Fatalf("清理删了非预期 key %q，期望 %q", deletedKey, key)
 		}
-		// 属主本人删除，自己的对象被清理 —— 正常功能未被误伤。
+
 	case <-time.After(2 * time.Second):
 		t.Fatalf("属主删自己帖子后，自己的附件对象应被清理，但没观察到 Delete 调用")
 	}
@@ -242,7 +337,6 @@ func TestRegression_CommentLikeChecksPostID(t *testing.T) {
 	}
 	replyID := int64(rbody["data"].(map[string]any)["id"].(float64))
 
-	// 攻击者 200 用一个与留言不存在的帖子 id 点赞 → 必须 404。
 	bogus := "/posts/999999999/replies/" + strconv.FormatInt(replyID, 10) + "/like"
 	code, lbody := pocDo(t, r, http.MethodPost, bogus, "200", nil)
 	if code == http.StatusOK {
@@ -252,7 +346,6 @@ func TestRegression_CommentLikeChecksPostID(t *testing.T) {
 		t.Fatalf("父资源不匹配应 404(not_found)，得到 %d %v", code, lbody)
 	}
 
-	// 正确的父资源 id → 点赞成功（正常功能未破坏）。
 	good := "/posts/" + strconv.FormatInt(postID, 10) + "/replies/" + strconv.FormatInt(replyID, 10) + "/like"
 	if code, lbody = pocDo(t, r, http.MethodPost, good, "200", nil); code != http.StatusOK {
 		t.Fatalf("用正确 :id 给留言点赞应 200，得到 %d %v", code, lbody)

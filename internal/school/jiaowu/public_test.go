@@ -1,20 +1,17 @@
 package jiaowu
 
-// 公共服务（取数账号池 + 全局缓存）的测试。
 import (
 	"context"
 	"encoding/json"
+	"github.com/gin-gonic/gin"
 	"net/http"
 	"net/http/httptest"
+	"nongyu-backend-plus/internal/platform"
+	"nongyu-backend-plus/internal/school"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/gin-gonic/gin"
-
-	"nongyu-backend-plus/internal/platform"
-	"nongyu-backend-plus/internal/school"
 )
 
 // fakeFetchAccountPool 是内存池，行为与本域 store 的内存实现一致。
@@ -30,6 +27,7 @@ func (p *fakeFetchAccountPool) Pick(context.Context) (FetchAccount, error) {
 	}
 	return p.accounts[0], nil
 }
+
 func (p *fakeFetchAccountPool) MarkFailure(_ context.Context, id int64) error {
 	p.marked = append(p.marked, id)
 	return nil
@@ -213,5 +211,31 @@ func TestIsPublicDataTypeClassification(t *testing.T) {
 		if IsPublicDataType(dt) {
 			t.Fatalf("%s 按学生不同，不能被判为公共类（会串数据）", dt)
 		}
+	}
+}
+
+// ValidateLoginRequest 的表驱动测试：必填、空白、超长、合法。
+func TestValidateLoginRequest(t *testing.T) {
+	cases := []struct {
+		name    string
+		in      loginRequest
+		wantErr bool
+	}{
+		{"合法", loginRequest{Code: "5401", UUID: "3rEZGj93MYhmCxAAKmrU"}, false},
+		{"带前后空白", loginRequest{Code: "  5401  ", UUID: "  uuid-1  "}, false},
+		{"缺 code", loginRequest{UUID: "uuid-1"}, true},
+		{"code 全空白", loginRequest{Code: "   ", UUID: "uuid-1"}, true},
+		{"缺 uuid", loginRequest{Code: "5401"}, true},
+		{"uuid 全空白", loginRequest{Code: "5401", UUID: "  "}, true},
+		{"code 超长", loginRequest{Code: string(make([]byte, maxLoginCodeLen+1)), UUID: "uuid-1"}, true},
+		{"uuid 超长", loginRequest{Code: "5401", UUID: string(make([]byte, maxLoginUUIDLen+1))}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateLoginRequest(tc.in)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("wantErr=%v got err=%v", tc.wantErr, err)
+			}
+		})
 	}
 }

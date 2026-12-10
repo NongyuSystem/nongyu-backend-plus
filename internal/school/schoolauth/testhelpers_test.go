@@ -1,26 +1,21 @@
 package schoolauth_test
 
-// 跨文件共享的测试辅助。
-//
-// 为什么单独放一份：这些 helper 被 ≥2 个测试文件引用，若留在任何一个业务测试
-// 文件里，其他文件就会反向依赖它，拆分后就无法独立存在。因此按「被两个以上
-// 文件用到」的判据统一抽到这里：
-//
-//   - mustHex / mustB64 / b64Of / ioNopCloser：ywtb 解密测试与教务解析测试都用
-//   - cred：适配器测试与凭据安全测试都用（本文件内暂未被引用，
-//     是 acaemic/adapter 与凭据相关用例共用的构造器）
-//   - newMemTGTStore / newTestManager：tgt 相关测试与 tgt_shape_test.go 都用
-
 import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/md5"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"golang.org/x/text/encoding/simplifiedchinese"
 	"io"
+	"net/http"
+	"nongyu-backend-plus/internal/platform"
+	"nongyu-backend-plus/internal/school/schoolauth"
 	"strings"
 	"testing"
 	"time"
-
-	"nongyu-backend-plus/internal/platform"
-	"nongyu-backend-plus/internal/school/schoolauth"
 )
 
 // mustHex 解码十六进制字符串，失败即终止用例。
@@ -86,4 +81,129 @@ func newTestManager(t *testing.T, store *memTGTStore, clock platform.Clock) *sch
 		t.Fatalf("NewTGTManager: %v", err)
 	}
 	return m
+}
+
+// encodeGBK 把字符串按 GBK 编码，用于构造真实的 GBK 页面样本。
+func encodeGBK(s string) ([]byte, error) {
+	enc := simplifiedchinese.GBK.NewEncoder()
+	return enc.Bytes([]byte(s))
+}
+
+// academicPageHTML 是按实测表头构造的学籍页样本（UTF-8 版本）。
+const academicPageHTML = `<html><head><meta charset="gb2312"></head><body>
+<table class="tablebody">
+<tr class="g_column">
+<td>序</td><td>考生号</td><td>学号</td><td>姓名</td><td>性别</td>
+<td>系别</td><td>专业</td><td>学制</td><td>培养层次</td><td>年级</td>
+<td>班级</td><td>新专业</td><td>新班级</td><td>学籍状态</td><td>入学日期</td>
+<td>民族</td><td>政治面貌</td><td>家庭通讯地址</td><td>火车站点</td>
+<td>个人电话</td><td>家庭电话</td><td>特长</td><td>是否本人照片</td>
+<td>锁定信息</td><td>核实和补充个人信息</td>
+</tr>
+<tr class="g_body_2">
+<td>1</td><td>25650101151502</td><td>202502204</td><td>姚一飞</td><td>男</td>
+<td>信息工程学院</td><td>数据科学与大数据技术（工学）</td><td>四年</td><td>本科</td><td>2025</td>
+<td>大数据202503</td><td>数据科学与大数据技术</td><td>大数据202503</td><td>在读</td><td>2025-9-10</td>
+<td>汉族</td><td>群众</td><td>新疆乌鲁木齐市</td><td>乌鲁木齐</td>
+<td>17799611327</td><td>0991-1234567</td><td>无</td><td>否</td><td>无</td><td>无</td>
+</tr>
+</table>
+</body></html>`
+
+// encryptForTest 用与 ywtb 相同的算法加密信封内容，生成测试用的响应体。
+//
+// 参数 requestID 决定密钥；plaintext 是 data 字段解出来的明文。
+func encryptForTest(t *testing.T, requestID, plaintext string) string {
+	t.Helper()
+	sum := md5.Sum([]byte(requestID + ":sicau-cas"))
+	block, err := aes.NewCipher(sum[:])
+	if err != nil {
+		t.Fatalf("aes.NewCipher: %v", err)
+	}
+
+	pad := aes.BlockSize - len(plaintext)%aes.BlockSize
+	pt := make([]byte, len(plaintext)+pad)
+	copy(pt, plaintext)
+	for i := len(plaintext); i < len(pt); i++ {
+		pt[i] = byte(pad)
+	}
+
+	iv := make([]byte, aes.BlockSize)
+	for i := range iv {
+		iv[i] = 0x11
+	}
+	out := make([]byte, len(pt))
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(out, pt)
+
+	raw := append(append([]byte{}, iv...), out...)
+	env := map[string]any{
+		"requestId": requestID,
+		"code":      200,
+		"msg":       "ok",
+		"data":      base64.StdEncoding.EncodeToString(raw),
+	}
+	b, _ := json.Marshal(env)
+	return string(b)
+}
+
+// scriptedDoer 按 URL 路径返回预设响应，并记录请求。
+type scriptedDoer struct {
+	// responses 键是路径（不含 host），值为响应。
+	responses map[string]*scriptedResp
+	// requests 记录收到的请求（顺序）。
+	requests []*recordedReq
+}
+
+type scriptedResp struct {
+	status   int
+	body     string
+	location string
+	headers  map[string]string
+}
+
+type recordedReq struct {
+	method  string
+	host    string
+	path    string
+	rawURL  string
+	cookie  string
+	authHdr string
+}
+
+func (d *scriptedDoer) Do(_ context.Context, req *http.Request) (*http.Response, error) {
+	d.requests = append(d.requests, &recordedReq{
+		method:  req.Method,
+		host:    req.URL.Hostname(),
+		path:    req.URL.Path,
+		rawURL:  req.URL.String(),
+		cookie:  req.Header.Get("Cookie"),
+		authHdr: req.Header.Get("authorization"),
+	})
+
+	if r, ok := d.responses[req.URL.String()]; ok {
+		return buildResp(r), nil
+	}
+	if r, ok := d.responses[req.URL.Path]; ok {
+		return buildResp(r), nil
+	}
+	return buildResp(&scriptedResp{status: 404, body: "not found"}), nil
+}
+
+func buildResp(r *scriptedResp) *http.Response {
+	h := http.Header{}
+	for k, v := range r.headers {
+		h.Set(k, v)
+	}
+	if r.location != "" {
+		h.Set("Location", r.location)
+	}
+	status := r.status
+	if status == 0 {
+		status = 200
+	}
+	return &http.Response{
+		StatusCode: status,
+		Header:     h,
+		Body:       ioNopCloser(r.body),
+	}
 }

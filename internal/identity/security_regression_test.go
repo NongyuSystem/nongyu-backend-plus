@@ -1,26 +1,118 @@
 package identity_test
 
-// 登录失败限流的回归测试（lead 独占写入）。
-//
-// 覆盖两条断言：
-//   T1：农屿账密登录（LoginByPassword）同样有按账号失败限流 —— RED 已实证过，
-//       修复后第 6 次失败触发 TooManyAttempts。
-//   T2：注入跨实例 Counter 时，两个**独立构造**的 Service 共享计数
-//       （模拟多副本部署：实例 A 打 5 次失败，实例 B 立即被锁）。
-
 import (
 	"context"
 	"fmt"
-	"sync"
-	"testing"
-	"time"
-
 	"nongyu-backend-plus/internal/identity"
 	"nongyu-backend-plus/internal/identity/login"
 	"nongyu-backend-plus/internal/platform"
+	"sync"
+	"testing"
+	"time"
 )
 
-// ---------- 最小 fake（只为把两种登录跑起来） ----------
+type l2Clock struct{}
+
+func (l2Clock) Now() time.Time { return time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC) }
+
+type l2Users struct{ u platform.User }
+
+func (r l2Users) Create(context.Context, string, platform.Role) (platform.User, error) {
+	return r.u, nil
+}
+
+func (r l2Users) ByStudentNo(_ context.Context, no string) (platform.User, error) {
+	if no == r.u.StudentNo {
+		return r.u, nil
+	}
+	return platform.User{}, platform.ErrNotFound
+}
+
+func (r l2Users) ByID(_ context.Context, id int64) (platform.User, error) {
+	if id == r.u.ID {
+		return r.u, nil
+	}
+	return platform.User{}, platform.ErrNotFound
+}
+
+func (r l2Users) SetStatus(context.Context, int64, platform.UserStatus) error { return nil }
+
+func (r l2Users) SetRole(context.Context, int64, platform.Role) error { return nil }
+
+func (r l2Users) TouchLogin(context.Context, int64, string, string) error { return nil }
+
+type l2Profiles struct{ p platform.Profile }
+
+func (r l2Profiles) Upsert(context.Context, platform.Profile) error { return nil }
+
+func (r l2Profiles) ByUserID(_ context.Context, id int64) (platform.Profile, error) {
+	if id == r.p.UserID {
+		return r.p, nil
+	}
+	return platform.Profile{}, platform.ErrNotFound
+}
+
+type l2Methods struct{}
+
+func (l2Methods) Bind(_ context.Context, m platform.LoginMethod) (platform.LoginMethod, error) {
+	return m, nil
+}
+
+func (l2Methods) ByIdentifier(context.Context, platform.LoginMethodKind, string) (platform.LoginMethod, error) {
+	return platform.LoginMethod{}, platform.ErrNotFound
+}
+
+func (l2Methods) ByUserAndKind(context.Context, int64, platform.LoginMethodKind) (platform.LoginMethod, error) {
+	return platform.LoginMethod{}, platform.ErrNotFound
+}
+
+func (l2Methods) UpdateSecret(context.Context, int64, platform.LoginMethodKind, []byte) error {
+	return nil
+}
+
+func (l2Methods) Unbind(context.Context, int64, platform.LoginMethodKind) error { return nil }
+
+// l2Initials 固定返回 ZS，代表"姓名已由拼音库算出"。
+type l2Initials struct{}
+
+func (l2Initials) Initials(string) (string, error) { return "ZS", nil }
+
+// TestZZLogic2_IDCardLoginBruteForceable
+//
+// 断言：对同一学号连续用**错误**的后四位尝试多次后，必须出现 CodeTooManyAttempts。
+// 当前实现下永远是 CodeBadCredentials → 本测试 RED，证明可无限爆破。
+func TestZZLogic2_IDCardLoginBruteForceable(t *testing.T) {
+	ctx := context.Background()
+	const studentNo = "202600001"
+
+	svc := login.New(login.Options{
+		Users:    l2Users{u: platform.User{ID: 1, StudentNo: studentNo, Role: platform.RoleUser, Status: platform.UserActive}},
+		Profiles: l2Profiles{p: platform.Profile{UserID: 1, Name: "张三", IDCardSuffix4: "2614"}},
+		Methods:  l2Methods{},
+		Clock:    l2Clock{},
+		Initials: l2Initials{},
+	})
+
+	const attempts = 30
+	var last identity.Code
+	for i := 0; i < attempts; i++ {
+
+		_, err := svc.LoginByIDCard(ctx, studentNo, "0000", "ZS")
+		if err == nil {
+			t.Fatalf("第 %d 次：错误后四位竟然登录成功", i+1)
+		}
+		last = identity.CodeOf(err)
+		if last == identity.CodeTooManyAttempts {
+			t.Logf("GREEN：第 %d 次失败后触发限流，无法继续爆破", i+1)
+			return
+		}
+	}
+
+	t.Fatalf("RED：对学号 %s 连续 %d 次错误的后四位尝试，每次都是 %q，从未限流/锁定。"+
+		"身份证后四位只有 10^4 种可能，攻击者可换 IP 无限重试直到命中并接管账号；"+
+		"外层仅「按 IP」全局限流，缺少**按账号**的失败计数与递增延迟。",
+		studentNo, attempts, last)
+}
 
 type lfClock struct{ t time.Time }
 
@@ -31,25 +123,31 @@ type lfUsers struct{ u platform.User }
 func (r lfUsers) Create(context.Context, string, platform.Role) (platform.User, error) {
 	return r.u, nil
 }
+
 func (r lfUsers) ByStudentNo(_ context.Context, no string) (platform.User, error) {
 	if no == r.u.StudentNo {
 		return r.u, nil
 	}
 	return platform.User{}, platform.ErrNotFound
 }
+
 func (r lfUsers) ByID(_ context.Context, id int64) (platform.User, error) {
 	if id == r.u.ID {
 		return r.u, nil
 	}
 	return platform.User{}, platform.ErrNotFound
 }
+
 func (r lfUsers) SetStatus(context.Context, int64, platform.UserStatus) error { return nil }
-func (r lfUsers) SetRole(context.Context, int64, platform.Role) error         { return nil }
-func (r lfUsers) TouchLogin(context.Context, int64, string, string) error     { return nil }
+
+func (r lfUsers) SetRole(context.Context, int64, platform.Role) error { return nil }
+
+func (r lfUsers) TouchLogin(context.Context, int64, string, string) error { return nil }
 
 type lfProfiles struct{}
 
 func (lfProfiles) Upsert(context.Context, platform.Profile) error { return nil }
+
 func (lfProfiles) ByUserID(context.Context, int64) (platform.Profile, error) {
 	return platform.Profile{}, platform.ErrNotFound
 }
@@ -61,24 +159,29 @@ type lfMethods struct{}
 func (lfMethods) Bind(_ context.Context, m platform.LoginMethod) (platform.LoginMethod, error) {
 	return m, nil
 }
+
 func (lfMethods) ByIdentifier(context.Context, platform.LoginMethodKind, string) (platform.LoginMethod, error) {
 	return platform.LoginMethod{}, platform.ErrNotFound
 }
+
 func (lfMethods) ByUserAndKind(_ context.Context, _ int64, k platform.LoginMethodKind) (platform.LoginMethod, error) {
 	if k == platform.LoginPassword {
 		return platform.LoginMethod{Kind: k, SecretSealed: []byte("right-password")}, nil
 	}
 	return platform.LoginMethod{}, platform.ErrNotFound
 }
+
 func (lfMethods) UpdateSecret(context.Context, int64, platform.LoginMethodKind, []byte) error {
 	return nil
 }
+
 func (lfMethods) Unbind(context.Context, int64, platform.LoginMethodKind) error { return nil }
 
 // lfSecrets 是恒等"加密"：Seal/Open 原样返回，让测试无需真 AES。
 type lfSecrets struct{}
 
 func (lfSecrets) Seal(p []byte) ([]byte, error) { return p, nil }
+
 func (lfSecrets) Open(s []byte) ([]byte, error) { return s, nil }
 
 // memCounter 是实现 login.Counter 的内存原子计数器（模拟 Redis 自增）。
@@ -142,11 +245,9 @@ func TestZZLogic4_SharedCounterAcrossInstances(t *testing.T) {
 	shared := newMemCounter()
 	ctx := context.Background()
 
-	// 模拟两个副本：各自独立构造 Service，但共享同一个外置计数器。
 	instanceA := newLoginSvc(t, studentNo, shared)
 	instanceB := newLoginSvc(t, studentNo, shared)
 
-	// 实例 A 打满 5 次失败。
 	for i := 0; i < 5; i++ {
 		_, err := instanceA.LoginByPassword(ctx, studentNo, "wrong-password")
 		if err == nil {
@@ -154,7 +255,6 @@ func TestZZLogic4_SharedCounterAcrossInstances(t *testing.T) {
 		}
 	}
 
-	// 实例 B 的第一次尝试就必须被锁（证明计数是跨实例的，不是各算各的）。
 	_, err := instanceB.LoginByPassword(ctx, studentNo, "wrong-password")
 	if err == nil {
 		t.Fatal("实例B：应已被锁")
@@ -165,5 +265,5 @@ func TestZZLogic4_SharedCounterAcrossInstances(t *testing.T) {
 	}
 	t.Logf("GREEN：实例A 打满 5 次失败后，实例B 立即返回 %q —— 计数跨实例共享", identity.CodeTooManyAttempts)
 
-	_ = fmt.Sprint() // 保持 fmt 使用，便于后续扩展日志
+	_ = fmt.Sprint()
 }

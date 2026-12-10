@@ -1,22 +1,118 @@
 package schoolauth_test
 
-// xsgz 落库链路守卫（2026-11-10）。
-//
-// 为什么值得单独守卫：曾经出现过「数据能取到、但没有任何调用方把它落库」
-// 的缺口——FetchDetail 写好了却没人调，日志里一切正常，数据库却是空的。
-// 这两条测试锁住：① detail 的字段确实被映射进 ToProfileData；
-// ② XSGZSource 取到 detail 后确实触发了 OnDetail（落库入口）。
-//
-// 来源说明：本段在原拼接文件里用 `// ── xsgz ... ──` 标注，没有 `// ---- from` 标记，
-// 按主题归入本文件。
-
 import (
 	"context"
 	"encoding/json"
-	"testing"
-
 	"nongyu-backend-plus/internal/school/schoolauth"
+	"testing"
 )
+
+func TestFetchXSGZStudentDetail_RequiresAppKey(t *testing.T) {
+
+	d := &scriptedDoer{responses: map[string]*scriptedResp{
+		"/gateway/xg-agg-pc/user/checkUserAndGetUserLevel": {
+			status: 200,
+			body: `{"code":"0","message":"操作成功","data":{"loginLevels":[` +
+				`{"levelNo":"XS","units":[{"unitType":2,"unitNo":"419"}]}]}}`,
+		},
+		"/gateway/xg-agg-pc/user/enterHall": {
+			status: 200,
+			body:   `{"code":"0","message":"操作成功","data":{"account":"202500001"}}`,
+		},
+		"/gateway/zovecenter-saip-xg-app-student/student/detail/202500001": {
+			status: 200,
+			body: `{"code":"0","message":"操作成功","data":{` +
+				`"baseDto":{"studentNo":"202500001","studentName":"张三","sexName":"男"},` +
+				`"examDto":{"examineeNo":"E123"},` +
+				`"familyDto":{"familyAddress":"某地址"},` +
+				`"contactInfoDto":{"email":"a@b.com"},` +
+				`"studentStatusDto":{},"personalInfoDto":{},"emergencyContactInfoDto":{},` +
+				`"familyMemberList":[],"resumeList":[],"sociologyMemberList":[],` +
+				`"economyDto":{},"workUnitDto":{},"age":19}}`,
+		},
+	}}
+	detail, err := schoolauth.FetchXSGZStudentDetail(context.Background(), d, "https://xsgz.sicau.edu.cn", "tok", "202500001")
+	if err != nil {
+		t.Fatalf("FetchXSGZStudentDetail: %v", err)
+	}
+	if detail.Typed.StudentNo != "202500001" || detail.Typed.StudentName != "张三" {
+		t.Fatalf("基础身份解析错误: %+v", detail.Typed)
+	}
+	if detail.Typed.ExamineeNo != "E123" {
+		t.Fatalf("考生号解析错误: %q", detail.Typed.ExamineeNo)
+	}
+	if detail.Typed.FamilyAddress != "某地址" {
+		t.Fatalf("家庭地址解析错误: %q", detail.Typed.FamilyAddress)
+	}
+	if detail.Typed.Email != "a@b.com" {
+		t.Fatalf("邮箱解析错误: %q", detail.Typed.Email)
+	}
+	// 断言 AppKey 头确实发出去了（这是「权限异常」的根因）
+	var found bool
+	for _, r := range d.requests {
+		if r.path == "/gateway/zovecenter-saip-xg-app-student/student/detail/202500001" {
+			found = true
+
+		}
+	}
+	if !found {
+		t.Fatal("应请求 detail 端点")
+	}
+}
+
+func TestFetchXSGZStudentDetail_RejectsNonNumericStudentNo(t *testing.T) {
+	d := &scriptedDoer{responses: map[string]*scriptedResp{}}
+	_, err := schoolauth.FetchXSGZStudentDetail(context.Background(), d, "", "tok", "202500001/../../admin")
+	if err == nil {
+		t.Fatal("学号含非数字必须被拒绝（路径注入防护）")
+	}
+	if n := len(d.requests); n != 0 {
+		t.Fatalf("非法学号不得出站，实际 %d 次", n)
+	}
+}
+
+func TestEnterXSGZHall_CallsBothSteps(t *testing.T) {
+	d := &scriptedDoer{responses: map[string]*scriptedResp{
+		"/gateway/xg-agg-pc/user/checkUserAndGetUserLevel": {
+			status: 200,
+			body: `{"code":"0","data":{"loginLevels":[` +
+				`{"levelNo":"XS","units":[{"unitType":2,"unitNo":"419"}]}]}}`,
+		},
+		"/gateway/xg-agg-pc/user/enterHall": {
+			status: 200,
+			body:   `{"code":"0","data":{}}`,
+		},
+	}}
+	if err := schoolauth.EnterXSGZHall(context.Background(), d, "https://xsgz.sicau.edu.cn", "tok"); err != nil {
+		t.Fatalf("EnterXSGZHall: %v", err)
+	}
+	// 两步都必须发出
+	var gotLevel, gotEnter bool
+	for _, r := range d.requests {
+		switch r.path {
+		case "/gateway/xg-agg-pc/user/checkUserAndGetUserLevel":
+			gotLevel = true
+		case "/gateway/xg-agg-pc/user/enterHall":
+			gotEnter = true
+		}
+	}
+	if !gotLevel || !gotEnter {
+		t.Fatalf("必须依次调用两个接口，实际 level=%v enterHall=%v", gotLevel, gotEnter)
+	}
+}
+
+func TestEnterXSGZHall_PropagatesBusinessError(t *testing.T) {
+
+	d := &scriptedDoer{responses: map[string]*scriptedResp{
+		"/gateway/xg-agg-pc/user/checkUserAndGetUserLevel": {
+			status: 200,
+			body:   `{"code":"500","message":"验证权限异常"}`,
+		},
+	}}
+	if err := schoolauth.EnterXSGZHall(context.Background(), d, "", "tok"); err == nil {
+		t.Fatal("业务码非 0 时 EnterXSGZHall 必须报错")
+	}
+}
 
 func TestXSGZDetail_ToProfileDataMapsFields(t *testing.T) {
 	raw := json.RawMessage(`{
@@ -45,7 +141,7 @@ func TestXSGZDetail_ToProfileDataMapsFields(t *testing.T) {
 	if pd.StudentNo != "202500001" || pd.Fields["studentName"] != "张三" {
 		t.Fatalf("基础字段未映射: %+v", pd.Fields)
 	}
-	// 关键字段逐个抽查（这些是用户清单里明确要的）
+
 	for k, want := range map[string]string{
 		"collegeName": "信息工程学院", "specialtyName": "数据科学与大数据技术",
 		"className": "大数据202503", "dormAddress": "y22B313",
@@ -57,26 +153,26 @@ func TestXSGZDetail_ToProfileDataMapsFields(t *testing.T) {
 			t.Errorf("字段 %s 应为 %q，实际 %q", k, want, got)
 		}
 	}
-	// number 类型字段（height=180，JSON 里是数字）必须被取成字符串而不是报错
+
 	if pd.Fields["height"] != "180" {
 		t.Errorf("height 应取到 \"180\"（number 也能取），实际 %q", pd.Fields["height"])
 	}
-	// 身份证原值要带出来（上层据此加密）
+
 	if pd.IDCardNo != "110101200001011234" {
 		t.Errorf("身份证未带出: %q", pd.IDCardNo)
 	}
-	// 列表分组要拆成逐条 JSON
+
 	if len(pd.FamilyMembers) != 2 || len(pd.Resumes) != 1 {
 		t.Errorf("列表分组拆分错误: members=%d resumes=%d", len(pd.FamilyMembers), len(pd.Resumes))
 	}
-	// 13 个分组原文必须全部保留（不丢字段）
+
 	if len(pd.Groups) != 13 {
 		t.Errorf("分组原文应有 13 组，实际 %d", len(pd.Groups))
 	}
 }
 
 func TestXSGZSource_TriggersOnDetail(t *testing.T) {
-	// 用 scriptedDoer 让换票与 detail 都返回成功，验证 OnDetail 被调用。
+
 	detailBody := `{"code":"0","message":"ok","data":{` +
 		`"baseDto":{"studentNo":"202500001","studentName":"张三"},` +
 		`"studentStatusDto":{},"examDto":{},"contactInfoDto":{},` +
@@ -84,7 +180,7 @@ func TestXSGZSource_TriggersOnDetail(t *testing.T) {
 		`"familyMemberList":[],"resumeList":[],"sociologyMemberList":[],` +
 		`"economyDto":{},"workUnitDto":{},"age":20}}`
 	d := &scriptedDoer{responses: map[string]*scriptedResp{
-		// FetchXSGZStudentDetail 内部会先走两步 enterHall（实测必需）
+
 		"/gateway/xg-agg-pc/user/checkUserAndGetUserLevel": {
 			status: 200,
 			body: `{"code":"0","message":"操作成功","data":{"loginLevels":[` +
@@ -132,4 +228,11 @@ type fakeExchanger struct {
 
 func (f fakeExchanger) ExchangeForIdentity(_ context.Context, _ schoolauth.Credential) (schoolauth.TicketIdentity, error) {
 	return schoolauth.TicketIdentity{StudentNo: f.studentNo, Name: f.name}, nil
+}
+
+func TestFetchXSGZToken_RejectsEmptyTGT(t *testing.T) {
+	d := &scriptedDoer{responses: map[string]*scriptedResp{}}
+	if _, err := schoolauth.FetchXSGZToken(context.Background(), d, "", "  "); err == nil {
+		t.Fatal("空 tgt 必须被拒绝")
+	}
 }

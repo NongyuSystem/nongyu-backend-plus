@@ -1,30 +1,13 @@
 package schoolauth_test
 
-// 教务取数链路（换票 → 建会话 → 抓学籍）的测试。
-//
-// 协议来自知识库《川农 e 认证「一次登录处处可达」靠 go-admin-tgt cookie 免密换票》：
-//   1) 客户端交 go-admin-tgt（auth 域 cookie，10 天有效）
-//   2) 后端 GET https://auth.sicau.edu.cn/api/v1/cas/login?appid=<教务appid>
-//      带 Cookie: go-admin-tgt=... → 响应 JSON 信封，解密得 st
-//   3) 回投 https://jiaowu.sicau.edu.cn/jiaoshi/aspsso/caslogin.asp?appid=..&ticket=<st>
-//      跟随跳转建立教务会话（种 ASPSESSIONID*）
-//   4) 带会话 GET https://jiaowu.sicau.edu.cn/xuesheng/dangan/banji/bjiben.asp
-//      响应体按 GBK 解码
-//
-// 关键约束：
-//   - 换票的 appid 决定给哪个应用发票，传错会 INVALID_TICKET
-//   - 「不跟随指向真站的 3xx」是安全护栏；建会话的跳转发生在**白名单内的教务域**，
-//     因此允许受限跟随，不构成任意 URL 代理（ADR-0001 第 1 条）
-
 import (
 	"context"
 	"net/http"
+	"nongyu-backend-plus/internal/platform"
+	"nongyu-backend-plus/internal/school/schoolauth"
 	"strings"
 	"testing"
 	"time"
-
-	"nongyu-backend-plus/internal/platform"
-	"nongyu-backend-plus/internal/school/schoolauth"
 )
 
 // TestIssueSessionCookies_ReturnsASPSESSIONIDAndDoesNotFetchCoursePage
@@ -89,12 +72,12 @@ func TestIssueSessionCookies_ReturnsASPSESSIONIDAndDoesNotFetchCoursePage(t *tes
 
 // 换票与抓取都要有正确请求形状。
 func TestJiaowuSource_ExchangeAndFetch(t *testing.T) {
-	// 构造一份「换票成功」的响应：data 是用真实算法加密的密文。
+
 	ticketData := encryptForTest(t, "ticket-req-1", `{"st":"ST:FAKE-TICKET","callbackUrl":"https://jiaowu.sicau.edu.cn/cb"}`)
 
 	d := &scriptedDoer{responses: map[string]*scriptedResp{
 		"/api/v1/cas/login": {body: ticketData},
-		// 回投：302 跳到教务首页
+
 		"/jiaoshi/aspsso/caslogin.asp": {
 			status:   302,
 			location: "https://jiaowu.sicau.edu.cn/xuesheng/dangan/banji/bjiben.asp",
@@ -128,11 +111,10 @@ func TestJiaowuSource_ExchangeAndFetch(t *testing.T) {
 		t.Fatalf("年级不符：%q", acc.Grade)
 	}
 
-	// 请求形状检查
 	if len(d.requests) < 2 {
 		t.Fatalf("至少应有换票与抓取两次请求，实际 %d", len(d.requests))
 	}
-	// 第一次是换票：GET /api/v1/cas/login?appid=<教务appid>，带 go-admin-tgt
+
 	ex := d.requests[0]
 	if ex.path != "/api/v1/cas/login" {
 		t.Fatalf("首次请求应为换票接口，实际 %s", ex.path)
@@ -143,7 +125,7 @@ func TestJiaowuSource_ExchangeAndFetch(t *testing.T) {
 	if !strings.Contains(ex.cookie, "go-admin-tgt=") {
 		t.Fatalf("换票必须带 go-admin-tgt，实际 %q", ex.cookie)
 	}
-	// 抓取请求必须带教务会话 cookie
+
 	last := d.requests[len(d.requests)-1]
 	if last.path != "/xuesheng/dangan/banji/bjiben.asp" {
 		t.Fatalf("末次请求应为学籍页，实际 %s", last.path)
@@ -190,7 +172,7 @@ func TestJiaowuSource_FollowsMultiHopToFinalPage(t *testing.T) {
 		"/jiaoshi/bangong/check_cas.asp": {
 			status:   302,
 			location: "/jiaoshi/bangong/main/note.asp",
-			// 实测：ASPSESSIONID 在这类中间跳上下发
+
 			headers: map[string]string{"Set-Cookie": "ASPSESSIONIDxyz=abc; Path=/"},
 		},
 		"/jiaoshi/bangong/main/note.asp": {
@@ -236,7 +218,7 @@ func TestJiaowuSource_FollowsRelativeRedirect(t *testing.T) {
 		"/api/v1/cas/login": {body: encryptForTest(t, "req-rel", `{"st":"ST:FAKE"}`)},
 		"/jiaoshi/aspsso/caslogin.asp": {
 			status:   302,
-			location: "/jiaoshi/bangong/main/index1.asp", // 相对路径
+			location: "/jiaoshi/bangong/main/index1.asp",
 			headers:  map[string]string{"Set-Cookie": "ASPSESSIONIDabc=xyz; Path=/"},
 		},
 		"/jiaoshi/bangong/main/index1.asp":  {body: `<html>首页</html>`},
@@ -275,7 +257,7 @@ func TestJiaowuSource_ExposesTGTFromTicketResponse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchAcademic: %v", err)
 	}
-	// 真实换票响应会把新的 tgt 带回，便于续期。
+
 	if raw.RefreshedTGT != "201690:TGT:abc123" {
 		t.Fatalf("应带回新 tgt，实际 %q", raw.RefreshedTGT)
 	}
@@ -301,3 +283,170 @@ func TestJiaowuSource_RejectsOffWhitelistRedirect(t *testing.T) {
 }
 
 var _ = http.MethodGet
+
+// 换票请求必须带上客户端交来的全部 cookie（不只是 go-admin-tgt）。
+func TestJiaowuSource_ExchangeSendsAllCookies(t *testing.T) {
+	d := &scriptedDoer{responses: map[string]*scriptedResp{
+		"/api/v1/cas/login": {body: encryptForTest(t, "req-allck", `{"st":"ST:FAKE"}`)},
+		"/jiaoshi/aspsso/caslogin.asp": {
+			status:   302,
+			location: "/jiaoshi/bangong/main/index1.asp",
+			headers:  map[string]string{"Set-Cookie": "ASPSESSIONIDabc=xyz; Path=/"},
+		},
+		"/jiaoshi/bangong/main/index1.asp":  {body: `<html>首页</html>`},
+		"/xuesheng/dangan/banji/bjiben.asp": {body: academicPageHTML},
+	}}
+	src, _ := schoolauth.NewJiaowuSource(schoolauth.JiaowuOptions{
+		Doer:          d,
+		AuthBaseURL:   "https://auth.sicau.edu.cn",
+		JiaowuBaseURL: "https://jiaowu.sicau.edu.cn",
+	})
+
+	cred := schoolauth.Credential{
+		RawCookie: "go-admin-tgt=201690:TGT:abc; laravel_session=ls-value; XSRF-TOKEN=xsrf-value",
+	}
+	if _, err := src.FetchAcademic(context.Background(), cred); err != nil {
+		t.Fatalf("FetchAcademic: %v", err)
+	}
+
+	if len(d.requests) == 0 {
+		t.Fatal("应有请求")
+	}
+	exchangeCookie := d.requests[0].cookie
+	for _, want := range []string{"go-admin-tgt=", "laravel_session=", "XSRF-TOKEN="} {
+		if !strings.Contains(exchangeCookie, want) {
+			t.Fatalf("换票请求必须带上 %s，实际 Cookie=%q", want, exchangeCookie)
+		}
+	}
+}
+
+// 结构化 cookie 列表同样要全带上。
+func TestJiaowuSource_ExchangeSendsStructuredCookies(t *testing.T) {
+	d := &scriptedDoer{responses: map[string]*scriptedResp{
+		"/api/v1/cas/login": {body: encryptForTest(t, "req-struct", `{"st":"ST:FAKE"}`)},
+		"/jiaoshi/aspsso/caslogin.asp": {
+			status:   302,
+			location: "/jiaoshi/bangong/main/index1.asp",
+			headers:  map[string]string{"Set-Cookie": "ASPSESSIONIDabc=xyz; Path=/"},
+		},
+		"/jiaoshi/bangong/main/index1.asp":  {body: `<html>首页</html>`},
+		"/xuesheng/dangan/banji/bjiben.asp": {body: academicPageHTML},
+	}}
+	src, _ := schoolauth.NewJiaowuSource(schoolauth.JiaowuOptions{
+		Doer:          d,
+		AuthBaseURL:   "https://auth.sicau.edu.cn",
+		JiaowuBaseURL: "https://jiaowu.sicau.edu.cn",
+	})
+	cred := schoolauth.Credential{
+		Cookies: []schoolauth.SessionCookie{
+			{Name: "go-admin-tgt", Value: "T"},
+			{Name: "laravel_session", Value: "L"},
+		},
+	}
+	if _, err := src.FetchAcademic(context.Background(), cred); err != nil {
+		t.Fatalf("FetchAcademic: %v", err)
+	}
+	exchangeCookie := d.requests[0].cookie
+	if !strings.Contains(exchangeCookie, "laravel_session=L") {
+		t.Fatalf("结构化 cookie 也应带上，实际 %q", exchangeCookie)
+	}
+}
+
+// 没有 go-admin-tgt 但有其它 cookie 时，仍然要报「缺 tgt」——
+// 因为换票的入口凭据是 tgt，其它 cookie 只是配套。
+func TestJiaowuSource_StillRequiresTGT(t *testing.T) {
+	d := &scriptedDoer{responses: map[string]*scriptedResp{}}
+	src, _ := schoolauth.NewJiaowuSource(schoolauth.JiaowuOptions{Doer: d})
+	_, err := src.FetchAcademic(context.Background(), schoolauth.Credential{
+		RawCookie: "laravel_session=x; XSRF-TOKEN=y",
+	})
+	if err == nil {
+		t.Fatal("没有 tgt 时应报错")
+	}
+	if len(d.requests) != 0 {
+		t.Fatalf("缺 tgt 时不应发请求，实际 %d 次", len(d.requests))
+	}
+}
+
+// 按 tgt → 换票 → 建会话 → 取指定页面 的顺序取回页面内容。
+func TestJiaowuSource_FetchPageFollowsTicketAndSession(t *testing.T) {
+	d := &scriptedDoer{responses: map[string]*scriptedResp{
+		"/api/v1/cas/login": {
+			body: encryptForTest(t, "req-fp",
+				`{"st":"ST:FP","tgt":"T:FP","user":{"number":"202502204","name":"姚一飞"}}`),
+		},
+		"/jiaoshi/aspsso/caslogin.asp": {
+			status: 302, location: "https://jiaowu.sicau.edu.cn/xuesheng/index.asp",
+			headers: map[string]string{"Set-Cookie": "ASPSESSIONIDTEST=abc; path=/"},
+		},
+		"/xuesheng/index.asp": {
+			status: 200, body: "<html>HOME</html>",
+		},
+		"/xuesheng/dangan/grxx.asp": {
+			status: 200, body: "<html>个人档案</html>",
+		},
+	}}
+	src, err := schoolauth.NewJiaowuSource(schoolauth.JiaowuOptions{Doer: d})
+	if err != nil {
+		t.Fatalf("NewJiaowuSource: %v", err)
+	}
+
+	body, err := src.FetchPage(context.Background(),
+		schoolauth.Credential{RawCookie: "go-admin-tgt=T:OLD"}, "/xuesheng/dangan/grxx.asp")
+	if err != nil {
+		t.Fatalf("FetchPage 失败：%v", err)
+	}
+	if !strings.Contains(string(body), "个人档案") {
+		t.Fatalf("应返回目标页面内容，实际 %q", string(body))
+	}
+	// 目标页请求必须带上建会话时拿到的 ASP cookie
+	var sawTarget, carriedCookie bool
+	for _, r := range d.requests {
+		if strings.Contains(r.rawURL, "/xuesheng/dangan/grxx.asp") {
+			sawTarget = true
+			if strings.Contains(r.cookie, "ASPSESSIONIDTEST") {
+				carriedCookie = true
+			}
+		}
+	}
+	if !sawTarget {
+		t.Fatal("应请求目标页面")
+	}
+	if !carriedCookie {
+		t.Fatal("目标页请求必须带上 ASP 会话 cookie")
+	}
+}
+
+// 没有 tgt 时必须失败且不出站。
+func TestJiaowuSource_FetchPageRequiresTgt(t *testing.T) {
+	d := &scriptedDoer{responses: map[string]*scriptedResp{}}
+	src, err := schoolauth.NewJiaowuSource(schoolauth.JiaowuOptions{Doer: d})
+	if err != nil {
+		t.Fatalf("NewJiaowuSource: %v", err)
+	}
+	_, err = src.FetchPage(context.Background(), schoolauth.Credential{}, "/x")
+	if err == nil {
+		t.Fatal("无 tgt 时必须失败")
+	}
+	if n := len(d.requests); n != 0 {
+		t.Fatalf("无凭据时不得出站，实际 %d 次", n)
+	}
+}
+
+// 页面路径必须来自白名单域，不接受绝对 URL（防 SSRF）。
+func TestJiaowuSource_FetchPageRejectsAbsoluteURL(t *testing.T) {
+	d := &scriptedDoer{responses: map[string]*scriptedResp{}}
+	src, err := schoolauth.NewJiaowuSource(schoolauth.JiaowuOptions{Doer: d})
+	if err != nil {
+		t.Fatalf("NewJiaowuSource: %v", err)
+	}
+	for _, bad := range []string{"https://evil.example.com/x", "//evil.example.com/x"} {
+		if _, err := src.FetchPage(context.Background(),
+			schoolauth.Credential{RawCookie: "go-admin-tgt=T"}, bad); err == nil {
+			t.Fatalf("绝对/协议相对 URL 必须被拒绝：%s", bad)
+		}
+	}
+	if n := len(d.requests); n != 0 {
+		t.Fatalf("非法路径不得出站，实际 %d 次", n)
+	}
+}

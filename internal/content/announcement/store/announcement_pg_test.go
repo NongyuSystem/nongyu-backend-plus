@@ -1,35 +1,19 @@
-// Package store_test 是公告域 store 的**外部测试包**。
-//
-// 为什么用 store_test 而不是 store：外部测试包只依赖被测包的**导出**能力，
-// 从根上避免「测试用到了只有内部才知道的字段」，也避免 import 环（本文件的
-// 辅助函数要 import platform 拿迁移入口）。
-//
-// 数据库隔离策略（**每个测试一个独立 schema**）：
-//   - 未设置 DATABASE_URL → 全部 t.Skip（CI 与纯单测环境不需要 Postgres）；
-//   - 设置了 → 为每个测试建 `t_store_xxx` schema，在该 schema 上跑
-//     pg.Migrate 建表，连接池用带 search_path 的 DSN；
-//   - 测试结束 DROP SCHEMA ... CASCADE。
-//
-// 为什么不用「跑完 TRUNCATE」：测试包可能并行、也可能与本仓其它包的 PG
-// 集成测试并发跑，共享 schema 下 TRUNCATE 会互删数据（本仓 platform 包已
-// 踩过「单独跑通过、连跑失败」）。独立 schema 把污染可能性归零。
 package store_test
 
 import (
 	"context"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"nongyu-backend-plus/internal/content"
+	"nongyu-backend-plus/internal/content/announcement"
 	"nongyu-backend-plus/internal/content/announcement/store"
+	"nongyu-backend-plus/internal/platform/pg"
 	"os"
 	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"nongyu-backend-plus/internal/content/announcement"
-	"nongyu-backend-plus/internal/platform/pg"
 )
 
 // schemaSeq 保证同一次运行里的 schema 名互不重复。
@@ -50,8 +34,6 @@ func newPGTestPool(t *testing.T) *pgxpool.Pool {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	// ① 管理连接：只用来建/删 schema。用**不带 search_path** 的原始 DSN，
-	//    否则 DROP SCHEMA 会落进某个测试 schema 里。
 	admin, err := pgxpool.New(ctx, base)
 	if err != nil {
 		t.Skipf("Postgres 连接池创建失败，跳过：%v", err)
@@ -73,8 +55,6 @@ func newPGTestPool(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("建 schema %s 失败：%v", schema, err)
 	}
 
-	// ② 在该 schema 上跑迁移。Migrate 自带连接池，search_path 由 DSN 透传，
-	//    因此 migrations 里的 CREATE TABLE 只会落进本测试的 schema。
 	isolated, err := pg.WithSearchPath(base, schema)
 	if err != nil {
 		admin.Close()
@@ -85,7 +65,6 @@ func newPGTestPool(t *testing.T) *pgxpool.Pool {
 		t.Fatalf("迁移失败：%v", err)
 	}
 
-	// ③ 业务连接池：同样带 search_path，被测仓储只看得见自己的 schema。
 	pool, err := pgxpool.New(ctx, isolated)
 	if err != nil {
 		admin.Close()
@@ -96,7 +75,7 @@ func newPGTestPool(t *testing.T) *pgxpool.Pool {
 		pool.Close()
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		// DROP CASCADE：schema 里的表只属本测试，删干净是安全的。
+
 		_, _ = admin.Exec(cleanupCtx, "DROP SCHEMA IF EXISTS "+quoteTestIdent(schema)+" CASCADE")
 		admin.Close()
 	})
@@ -136,7 +115,7 @@ func newAnnouncementRepo(t *testing.T) (*store.AnnouncementPGRepo, *pgxpool.Pool
 	t.Helper()
 	pool := newPGTestPool(t)
 	if pool == nil {
-		return nil, nil // 已 Skip
+		return nil, nil
 	}
 	return store.NewAnnouncementPGRepo(pool, fixedNow), pool
 }
@@ -145,8 +124,6 @@ func newAnnouncementRepo(t *testing.T) (*store.AnnouncementPGRepo, *pgxpool.Pool
 func fixedNow() time.Time {
 	return time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
 }
-
-// ── 公告：基本 CRUD 与软删 ─────────────────────────────────────────
 
 // TestAnnouncementPGRepo_CreateFindUpdate 覆盖：
 // 创建回填 ID 与时间、audience_roles 的 INTEGER[] 往返、
@@ -187,11 +164,11 @@ func TestAnnouncementPGRepo_CreateFindUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FindByID: %v", err)
 	}
-	// 微秒精度：这个 PublishedAt 的纳秒位正好是整微秒，往返应完全相等。
+
 	if got.PublishedAt == nil || !got.PublishedAt.Equal(publishedAt) {
 		t.Fatalf("publishedAt 往返失真：want %v got %v", publishedAt, got.PublishedAt)
 	}
-	// audience_roles 是 INTEGER[]，走 pgx 的数组编解码，必须保序保个数。
+
 	if len(got.Audience.Roles) != 2 || got.Audience.Roles[0] != 0 || got.Audience.Roles[1] != 1 {
 		t.Fatalf("audience_roles 往返失真：%v", got.Audience.Roles)
 	}
@@ -202,7 +179,6 @@ func TestAnnouncementPGRepo_CreateFindUpdate(t *testing.T) {
 		t.Fatalf("标量字段往返失真：pinned=%v rev=%d status=%v", got.Pinned, got.PublishRevision, got.Status)
 	}
 
-	// 编辑：整行覆盖可写字段，createdAt 必须保持首次写入。
 	createdAt := got.CreatedAt
 	got.Title = "选课通知（已修订）"
 	got.Pinned = false
@@ -220,33 +196,30 @@ func TestAnnouncementPGRepo_CreateFindUpdate(t *testing.T) {
 	if !after.CreatedAt.Equal(createdAt) {
 		t.Fatalf("Update 不应改 createdAt：want %v got %v", createdAt, after.CreatedAt)
 	}
-	// 从「按角色」改成「全员」后，roles 必须落成空数组（列是 NOT NULL）。
+
 	if len(after.Audience.Roles) != 0 {
 		t.Fatalf("audience_roles 应被清空，实际 %v", after.Audience.Roles)
 	}
 
-	// 软删：Find 视为不存在，返回 content.CodeNotFound。
 	if err := repo.MarkDeleted(ctx, a.ID, fixedNow()); err != nil {
 		t.Fatalf("MarkDeleted: %v", err)
 	}
 	if _, err := repo.FindByID(ctx, a.ID); err == nil {
 		t.Fatal("软删后 FindByID 应返回 NotFound")
 	}
-	// 幂等：再删一次仍成功（内存实现同样 return nil）。
+
 	if err := repo.MarkDeleted(ctx, a.ID, fixedNow().Add(time.Hour)); err != nil {
 		t.Fatalf("MarkDeleted 应幂等：%v", err)
 	}
-	// 已软删的行不可编辑。
+
 	if err := repo.Update(ctx, got); err == nil {
 		t.Fatal("软删后 Update 应返回 NotFound")
 	}
-	// 不存在的行：NotFound（与已删不区分失败文案）。
+
 	if _, err := repo.FindByID(ctx, 999999); err == nil {
 		t.Fatal("不存在的 id 应返回 NotFound")
 	}
 }
-
-// ── 公告：排序与游标翻页 ──────────────────────────────────────────
 
 // TestAnnouncementPGRepo_PinnedOrderCursorPaging 覆盖验收点：
 //   - 排序 = 置顶优先、再 publishedAt 倒序、再 id 倒序；
@@ -263,7 +236,7 @@ func TestAnnouncementPGRepo_PinnedOrderCursorPaging(t *testing.T) {
 	ctx := context.Background()
 
 	base := time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
-	// 造 6 条：两条置顶（不同发布时间）、四条普通（其中两条同刻，考验 id 兜底）。
+
 	mk := func(title string, pinned bool, at time.Time) *announcement.Announcement {
 		t2 := at
 		a := &announcement.Announcement{
@@ -289,7 +262,7 @@ func TestAnnouncementPGRepo_PinnedOrderCursorPaging(t *testing.T) {
 		mk("plain-same-b", false, base.Add(30*time.Minute)),
 		mk("plain-oldest", false, base.Add(10*time.Minute)),
 	}
-	// 用领域排序算出期望顺序（这是「真源」，不是从实现里重算的）。
+
 	sorted := append([]*announcement.Announcement(nil), want...)
 	sortAnnouncements(sorted)
 
@@ -298,7 +271,6 @@ func TestAnnouncementPGRepo_PinnedOrderCursorPaging(t *testing.T) {
 		wantIDs[i] = a.ID
 	}
 
-	// 一页取全，验证排序。
 	all, err := repo.ListPublished(ctx, announcement.PageCursor{}, 100)
 	if err != nil {
 		t.Fatalf("ListPublished: %v", err)
@@ -315,7 +287,7 @@ func TestAnnouncementPGRepo_PinnedOrderCursorPaging(t *testing.T) {
 	var paged []int64
 	seen := map[int64]bool{}
 	cursor := announcement.PageCursor{}
-	for i := 0; i < len(sorted)+2; i++ { // +2 用于确认「到底后返回空」
+	for i := 0; i < len(sorted)+2; i++ {
 		page, err := repo.ListPublished(ctx, cursor, 1)
 		if err != nil {
 			t.Fatalf("翻页第 %d 次失败：%v", i, err)
@@ -379,7 +351,6 @@ func TestAnnouncementPGRepo_ListPublishedExcludesUnpublished(t *testing.T) {
 		t.Fatalf("读者侧应只含已发布的一条，实际 %d 条", len(published))
 	}
 
-	// 管理端：三条都在，且草稿（published_at IS NULL）排在最后。
 	adm, err := repo.ListAll(ctx, announcement.PageCursor{}, 100)
 	if err != nil {
 		t.Fatalf("ListAll: %v", err)
@@ -390,7 +361,7 @@ func TestAnnouncementPGRepo_ListPublishedExcludesUnpublished(t *testing.T) {
 	if adm[len(adm)-1].ID != draft.ID {
 		t.Fatalf("published_at 为 NULL 的草稿应排在最后，实际最后一条是 %q", adm[len(adm)-1].Title)
 	}
-	// 管理端也要能按游标续页（这是多出一段 UPDATE 分支：游标时间为零 → NULL）。
+
 	rest, err := repo.ListAll(ctx, announcement.PageCursor{
 		Pinned: adm[0].Pinned, PublishedAt: announcement.PublishedOrZero(adm[0]), ID: adm[0].ID,
 	}, 100)
@@ -430,4 +401,43 @@ func countRows(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) int {
 		t.Fatalf("count 查询失败（%s）：%v", sql, err)
 	}
 	return n
+}
+
+// 回归守卫：软删后 FindByID 必须表现为「不存在」。
+//
+// 为什么单独一条：CreateFindUpdate 里也断言了这一点，但那条测试带 Update /
+// Audience 往返 / 幂等重删等一大串前置步骤，一旦失败要先排除是别处污染。
+// 这条只保留 Create → MarkDeleted → FindByID 三步，是能抓到该 bug 的最小闭环。
+//
+// 根因（2026-11-13）：store.AnnouncementPGRepo.FindByID 的 SQL 只按 id 查，漏了
+// `AND deleted_at IS NULL`，而同文件的 list() / Update / MarkDeleted 都带了。
+// 软删行仍在表里，于是 FindByID 返回实体而非 NotFound。
+func TestAnnouncementPGRepo_SoftDeletedFindByIDReturnsNotFound(t *testing.T) {
+	repo, _ := newAnnouncementRepo(t)
+	if repo == nil {
+		return
+	}
+	ctx := context.Background()
+	now := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
+	pub := now.Add(-time.Hour)
+
+	a := &announcement.Announcement{
+		Title: "软删回归", Body: "正文",
+		Status: announcement.StatusPublished, PublishedAt: &pub,
+		PublishRevision: 1,
+		Audience:        announcement.Audience{Scope: announcement.AudienceAll},
+	}
+	if err := repo.Create(ctx, a); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := repo.MarkDeleted(ctx, a.ID, now); err != nil {
+		t.Fatalf("MarkDeleted: %v", err)
+	}
+	_, err := repo.FindByID(ctx, a.ID)
+	if err == nil {
+		t.Fatal("软删后 FindByID 应返回 NotFound（实际 nil error）")
+	}
+	if code, ok := content.CodeOf(err); !ok || code != content.CodeNotFound {
+		t.Fatalf("应返回 CodeNotFound，实际 code=%v ok=%v err=%v", code, ok, err)
+	}
 }

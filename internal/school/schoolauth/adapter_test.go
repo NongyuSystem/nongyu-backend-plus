@@ -1,16 +1,13 @@
 package schoolauth_test
 
-// 适配器的完整行为测试。全部用假源，不依赖真实学校环境。
-
 import (
 	"context"
 	"errors"
+	"nongyu-backend-plus/internal/school/schoolauth"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"nongyu-backend-plus/internal/school/schoolauth"
 )
 
 type fakeAuth struct {
@@ -91,7 +88,7 @@ func TestAuthenticate_MergesTwoSources(t *testing.T) {
 	if ident.ProfileIncomplete {
 		t.Fatal("两源都成功时不应标记不完整")
 	}
-	// 整套 cookie 必须传下去（单枚 go-admin-tgt 不够）
+
 	if !strings.Contains(fa.gotCookie, "go-admin-tgt=TGT1") ||
 		!strings.Contains(fa.gotCookie, "JSESSIONID=S1") {
 		t.Fatalf("应把整套 cookie 传给认证源，实际 %q", fa.gotCookie)
@@ -126,7 +123,7 @@ func TestAuthenticate_AcademicFailureMarksIncomplete(t *testing.T) {
 	if len(log.warns) == 0 {
 		t.Fatal("应记录一条告警")
 	}
-	// 告警里不得含 cookie 值
+
 	for _, w := range log.warns {
 		if strings.Contains(w, "TGT1") {
 			t.Fatal("日志不得包含 cookie 值")
@@ -192,18 +189,16 @@ func TestAuthenticate_EmptyCredential(t *testing.T) {
 	}
 }
 
-// ── 掩码解析 ──────────────────────────────────────────────
-
 func TestSuffix4FromMasked(t *testing.T) {
 	cases := []struct{ in, want string }{
-		{"650****2614", "2614"},        // 实测页面形态
-		{"510101200501011234", "1234"}, // 完整号也给后四位
+		{"650****2614", "2614"},
+		{"510101200501011234", "1234"},
 		{"", ""},
-		{"abc", ""},               // 无数字
-		{"****", ""},              // 只有掩码
-		{"650****261", ""},        // 末尾不足四位
-		{"650****26a4", ""},       // 末四位必须是数字
-		{" 650****2614 ", "2614"}, // 前后空白
+		{"abc", ""},
+		{"****", ""},
+		{"650****261", ""},
+		{"650****26a4", ""},
+		{" 650****2614 ", "2614"},
 	}
 	for _, c := range cases {
 		if got := schoolauth.Suffix4FromMasked(c.in); got != c.want {
@@ -211,8 +206,6 @@ func TestSuffix4FromMasked(t *testing.T) {
 		}
 	}
 }
-
-// ── 凭据的日志安全 ────────────────────────────────────────
 
 func TestCredentialStringHidesValues(t *testing.T) {
 	c := cred("go-admin-tgt=SECRET-TGT", "JSESSIONID=SECRET-SID")
@@ -230,7 +223,7 @@ func TestCredentialCookieHeader(t *testing.T) {
 	if got := c.CookieHeader(); got != "a=1; b=2" {
 		t.Fatalf("CookieHeader 不符：%q", got)
 	}
-	// RawCookie 优先
+
 	c2 := schoolauth.Credential{RawCookie: "x=9", Cookies: []schoolauth.SessionCookie{{Name: "a", Value: "1"}}}
 	if got := c2.CookieHeader(); got != "x=9" {
 		t.Fatalf("RawCookie 应优先，实际 %q", got)
@@ -279,5 +272,124 @@ func TestAuthenticate_EmptyAcademicMarksIncomplete(t *testing.T) {
 func TestNew_RequiresAuthSource(t *testing.T) {
 	if _, err := schoolauth.New(schoolauth.Options{}); err == nil {
 		t.Fatal("缺 AuthSource 应报错（依赖缺失在构造期暴露，不留到运行期）")
+	}
+}
+
+func TestIdentity_AsDomain(t *testing.T) {
+	i := schoolauth.Identity{
+		StudentNo: "202500001", Name: "张三",
+		College: "信息工程学院", IDCardSuffix4: "2614",
+		Major: "数据科学与大数据技术", ClassName: "大数据202503", Grade: "2025",
+		ProfileIncomplete: true,
+	}
+	d := i.AsDomain()
+	if d.StudentNo != i.StudentNo || d.Name != i.Name || d.College != i.College {
+		t.Fatalf("基础字段未映射：%+v", d)
+	}
+	if d.IDCardSuffix4 != "2614" {
+		t.Fatalf("后四位未映射：%q", d.IDCardSuffix4)
+	}
+	if d.Major != i.Major || d.ClassName != i.ClassName || d.Grade != i.Grade {
+		t.Fatalf("教务字段未映射：%+v", d)
+	}
+	if !d.ProfileIncomplete {
+		t.Fatal("不完整标记未映射")
+	}
+}
+
+// 零值映射不应 panic，也不应凭空造出字段。
+func TestIdentity_AsDomainZeroValue(t *testing.T) {
+	d := (schoolauth.Identity{}).AsDomain()
+	if d.StudentNo != "" || d.ProfileIncomplete {
+		t.Fatalf("零值应保持零值，实际 %+v", d)
+	}
+}
+
+func TestFullCookieHeader_KeepsAllAndReplacesTGT(t *testing.T) {
+	cred := schoolauth.Credential{
+		RawCookie: "go-admin-tgt=OLD; laravel_session=LS; XSRF-TOKEN=XS",
+	}
+	got := cred.FullCookieHeader("NEW")
+	for _, want := range []string{"go-admin-tgt=NEW", "laravel_session=LS", "XSRF-TOKEN=XS"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("应包含 %s，实际 %q", want, got)
+		}
+	}
+	if strings.Contains(got, "go-admin-tgt=OLD") {
+		t.Fatalf("旧的 tgt 应被替换，实际 %q", got)
+	}
+}
+
+func TestFullCookieHeader_AppendsWhenTGTMissing(t *testing.T) {
+	cred := schoolauth.Credential{RawCookie: "laravel_session=LS"}
+	got := cred.FullCookieHeader("NEW")
+	if !strings.Contains(got, "laravel_session=LS") || !strings.Contains(got, "go-admin-tgt=NEW") {
+		t.Fatalf("应追加 tgt，实际 %q", got)
+	}
+}
+
+func TestFullCookieHeader_NoTGTGiven(t *testing.T) {
+	cred := schoolauth.Credential{RawCookie: "laravel_session=LS"}
+	if got := cred.FullCookieHeader(""); got != "laravel_session=LS" {
+		t.Fatalf("不给 tgt 时应原样返回，实际 %q", got)
+	}
+}
+
+func TestFullCookieHeader_StructuredCookies(t *testing.T) {
+	cred := schoolauth.Credential{
+		Cookies: []schoolauth.SessionCookie{
+			{Name: "laravel_session", Value: "LS"},
+		},
+	}
+	got := cred.FullCookieHeader("T")
+	if !strings.Contains(got, "laravel_session=LS") || !strings.Contains(got, "go-admin-tgt=T") {
+		t.Fatalf("结构化 cookie 也应保留，实际 %q", got)
+	}
+}
+
+func TestSiteProfiles_CoversAllRequestedSites(t *testing.T) {
+
+	want := []string{"jiaowu", "ywtb", "xsc", "zjc", "cwc", "lib", "webvpn", "ecology"}
+	for _, name := range want {
+		if _, ok := schoolauth.SiteProfiles[name]; !ok {
+			t.Errorf("站点目录缺 %q（维护者清单要求覆盖）", name)
+		}
+	}
+}
+
+func TestSiteProfiles_OnlyThreeHavePersonalData(t *testing.T) {
+
+	personal := map[string]bool{"jiaowu": true, "ywtb": true, "xsgz": true}
+	for name, p := range schoolauth.SiteProfiles {
+		got := p.Kind == schoolauth.SitePersonal
+		if got != personal[name] {
+			t.Errorf("%s 的类别是 %q，与实测结论不符（有个人数据的只有 jiaowu/ywtb/xsgz）", name, p.Kind)
+		}
+	}
+}
+
+func TestSiteProfiles_GatewayIsNotData(t *testing.T) {
+	p := schoolauth.SiteProfiles["webvpn"]
+	if p.Kind != schoolauth.SiteGateway {
+		t.Fatalf("webvpn 应为网关（只用于访问内网），实际 %q", p.Kind)
+	}
+}
+
+func TestSiteProfiles_OPACHasOwnAccount(t *testing.T) {
+
+	p := schoolauth.SiteProfiles["opac"]
+	if p.Kind != schoolauth.SiteOwnAccount {
+		t.Fatalf("opac 应为独立账号体系，实际 %q", p.Kind)
+	}
+}
+
+func TestSiteProfiles_EveryEntryHasNote(t *testing.T) {
+	for name, p := range schoolauth.SiteProfiles {
+		if p.Note == "" {
+			t.Errorf("%s 缺少 Note（必须写明为什么归到这个类别）", name)
+		}
+		if p.Host == "" {
+			t.Errorf("%s 缺少 Host", name)
+		}
 	}
 }

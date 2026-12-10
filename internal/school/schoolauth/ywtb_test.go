@@ -1,22 +1,12 @@
 package schoolauth_test
 
-// 用**真实捕获的一次响应**验证解密链路。
-//
-// 这组数据来自 2026-11-09 对统一身份认证的实际请求（见 docs/tech/实测-川农CAS真实链路-tgt万能凭据.md）。
-// 有了真实样本，解密算法一旦被改动、或假设错了 key 的取法，测试会立刻失败——
-// 这是纯构造数据测不出来的。
-//
-// 本文件末尾的 envelopeDoer 在原拼接文件里没有来源标记（紧跟在解密用例之后），
-// 按主题归入本文件：它是解密/信封相关的测试替身。
-
 import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"nongyu-backend-plus/internal/school/schoolauth"
 	"strings"
 	"testing"
-
-	"nongyu-backend-plus/internal/school/schoolauth"
 )
 
 // 真实样本：requestId 与去掉 IV 前的完整 data。
@@ -29,11 +19,10 @@ const (
 
 // TestDecryptYWTB_RealSample 用真实样本验证：能解出学号与完整身份证号。
 func TestDecryptYWTB_RealSample(t *testing.T) {
-	// 重新组装成完整 data（IV + 密文）再做一次 base64，模拟真实响应里的 data。
+
 	full := sampleIVHex + sampleCipherB64
 	_ = full
 
-	// 直接调内部函数前，先把 IV 与密文拼回原始字节。
 	ivBytes := mustHex(t, sampleIVHex)
 	ct := mustB64(t, sampleCipherB64)
 	dataB64 := b64Of(append(ivBytes, ct...))
@@ -58,7 +47,7 @@ func TestDecryptYWTB_RealSample(t *testing.T) {
 	if got.Name != "姚一飞" {
 		t.Fatalf("姓名不符：%q", got.Name)
 	}
-	// 关键断言：API 返回的是**完整身份证号**（页面上的 650****2614 只是展示掩码）
+
 	if got.IDCard != "650102200701142614" {
 		t.Fatalf("身份证号不符：%q", got.IDCard)
 	}
@@ -75,7 +64,7 @@ func TestDecryptYWTB_WrongRequestIDFails(t *testing.T) {
 
 	plain, err := schoolauth.DecryptYWTB("00000000000000000000000000000000", dataB64)
 	if err == nil {
-		// 若填充恰好合法（概率极低），解出来的也绝不可能是合法 JSON
+
 		if json.Valid(plain) {
 			t.Fatalf("错误 requestId 竟解出合法 JSON：%s", plain)
 		}
@@ -101,8 +90,6 @@ func TestDecryptYWTB_RejectsBadInput(t *testing.T) {
 	}
 }
 
-// ── 端到端：假 Doer 返回真实信封 + 真实密文 ──────────────────────
-
 type envelopeDoer struct {
 	body   string
 	status int
@@ -123,4 +110,95 @@ func (d *envelopeDoer) Do(_ context.Context, req *http.Request) (*http.Response,
 		st = 200
 	}
 	return &http.Response{StatusCode: st, Body: ioNopCloser(d.body)}, nil
+}
+
+// 只有 tgt（真实链路形态）时，能从换票响应取到学号与姓名。
+func TestYWTBSource_TgtOnlyReadsIdentityFromCasTicket(t *testing.T) {
+	d := &scriptedDoer{responses: map[string]*scriptedResp{
+		"/api/v1/cas/login": {
+			body: encryptForTest(t, "req-tgtonly",
+				`{"callbackUrl":"https://jiaowu.sicau.edu.cn/x?ticket=ST%3A1","st":"ST:1",`+
+					`"tgt":"201690:TGT:NEW","user":{"id":201690,"number":"202502204","name":"姚一飞",`+
+					`"phone":"17799611327","group":[{"id":1,"alias":"本科生"}]},"uuid":""}`),
+		},
+	}}
+	jw, err := schoolauth.NewJiaowuSource(schoolauth.JiaowuOptions{Doer: d})
+	if err != nil {
+		t.Fatalf("NewJiaowuSource: %v", err)
+	}
+	src, err := schoolauth.NewYWTBSource(schoolauth.YWTBOptions{Doer: d, Exchanger: jw})
+	if err != nil {
+		t.Fatalf("NewYWTBSource: %v", err)
+	}
+
+	cred := schoolauth.Credential{RawCookie: "go-admin-tgt=201690:TGT:OLD"}
+	raw, err := src.FetchIdentity(context.Background(), cred)
+	if err != nil {
+		t.Fatalf("只有 tgt 时必须能取到身份，实际失败：%v", err)
+	}
+	if raw.StudentNo != "202502204" {
+		t.Fatalf("学号应来自换票响应 user.number，实际 %q", raw.StudentNo)
+	}
+	if raw.Name != "姚一飞" {
+		t.Fatalf("姓名应来自换票响应 user.name，实际 %q", raw.Name)
+	}
+
+	if raw.College != "" || raw.IDCardFull != "" {
+		t.Fatalf("换票路径不应有学院/身份证，实际 college=%q id=%q", raw.College, raw.IDCardFull)
+	}
+	// 应当真的走了换票端点
+	var hit bool
+	for _, r := range d.requests {
+		if strings.Contains(r.rawURL, "/api/v1/cas/login") {
+			hit = true
+		}
+	}
+	if !hit {
+		t.Fatal("应通过换票端点取身份")
+	}
+}
+
+// 没有任何 tgt 时，必须给出可识别错误，且不得发出任何请求。
+func TestYWTBSource_NoTgtFailsWithoutOutbound(t *testing.T) {
+	d := &scriptedDoer{responses: map[string]*scriptedResp{}}
+	jw, err := schoolauth.NewJiaowuSource(schoolauth.JiaowuOptions{Doer: d})
+	if err != nil {
+		t.Fatalf("NewJiaowuSource: %v", err)
+	}
+	src, err := schoolauth.NewYWTBSource(schoolauth.YWTBOptions{Doer: d, Exchanger: jw})
+	if err != nil {
+		t.Fatalf("NewYWTBSource: %v", err)
+	}
+	_, err = src.FetchIdentity(context.Background(), schoolauth.Credential{})
+	if err == nil {
+		t.Fatal("无 tgt 时必须失败")
+	}
+	if !strings.Contains(err.Error(), "go-admin-tgt") {
+		t.Fatalf("错误应点明缺哪个凭据，实际 %q", err.Error())
+	}
+	if n := len(d.requests); n != 0 {
+		t.Fatalf("无凭据时不得发出任何出站请求，实际 %d 次", n)
+	}
+}
+
+// 换票响应没有学号时，必须失败而不是返回空身份。
+func TestYWTBSource_TicketWithoutStudentNoFails(t *testing.T) {
+	d := &scriptedDoer{responses: map[string]*scriptedResp{
+		"/api/v1/cas/login": {
+			body: encryptForTest(t, "req-nonumber",
+				`{"st":"ST:1","tgt":"T","user":{"id":1,"name":"无学号"}}`),
+		},
+	}}
+	jw, err := schoolauth.NewJiaowuSource(schoolauth.JiaowuOptions{Doer: d})
+	if err != nil {
+		t.Fatalf("NewJiaowuSource: %v", err)
+	}
+	src, err := schoolauth.NewYWTBSource(schoolauth.YWTBOptions{Doer: d, Exchanger: jw})
+	if err != nil {
+		t.Fatalf("NewYWTBSource: %v", err)
+	}
+	_, err = src.FetchIdentity(context.Background(), schoolauth.Credential{RawCookie: "go-admin-tgt=X"})
+	if err == nil {
+		t.Fatal("换票响应无学号时必须失败")
+	}
 }

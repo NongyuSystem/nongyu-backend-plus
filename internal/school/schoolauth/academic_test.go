@@ -1,23 +1,10 @@
 package schoolauth_test
 
-// 教务学籍解析的测试。
-//
-// 解析方法来自知识库《从川农教务 bjiben.asp 抓学籍》（已实测验证）：
-//   - 页面是 GBK 而非 UTF-8（用 UTF-8 解码会得到乱码并误判「没抓到」）
-//   - 表头在 <tr class="g_column">，值在 <tr class="g_body_2">，不是 thead/tbody
-//   - 按索引 zip 成 {中文表头: 值}，再用**关键字包含**匹配映射（不依赖列顺序）
-//   - 值里带括注（如「数据科学与大数据技术（工学）」）要先清洗
-//   - 登录超时会返回 HTTP 200，必须靠内容判定失效
-//
-// 测试用**真实结构的页面样本**（表头 25 列，取自实测记录），
-// 并专门构造「列顺序被打乱」「含括注」「登录超时」三个坑。
-
 import (
+	"nongyu-backend-plus/internal/school/schoolauth"
 	"reflect"
 	"strings"
 	"testing"
-
-	"nongyu-backend-plus/internal/school/schoolauth"
 )
 
 // realPageHTML 是按实测表头构造的页面（值已换成示例学生）。
@@ -65,20 +52,14 @@ func TestParseAcademic_RealStructure(t *testing.T) {
 	if got.Name != "张三" {
 		t.Fatalf("姓名不符：%q", got.Name)
 	}
-	// 隐私口径已于 2026-11-10 由维护者**显式覆盖**：
-	// 原断言「解析层不产出个人电话/家庭电话/家庭住址」作废，
-	// 这些字段现在要求落库（见 issue #29 的字段清单）。
-	//
-	// 仍然禁止的是**身份证**——但原因不是隐私，而是教务档案页根本没有这个字段；
-	// 身份证的唯一来源是 ywtb 的 getUserInfo（见 sso.go 的 FetchYWTBIdentity）。
-	// 若有一天有人在 Academic 里加了 IDCard，说明来源搞混了，应当拦下。
+
 	typ := reflect.TypeOf(got)
 	for _, forbidden := range []string{"IDCard", "IdCard"} {
 		if _, ok := typ.FieldByName(forbidden); ok {
 			t.Fatalf("Academic 不应有字段 %s：身份证只能来自 ywtb，不在教务档案页", forbidden)
 		}
 	}
-	// 反向确认：这三个字段**应当存在**（维护者要求落库）。
+
 	for _, required := range []string{"PersonalPhone", "HomePhone", "HomeAddress"} {
 		if _, ok := typ.FieldByName(required); !ok {
 			t.Fatalf("Academic 应有字段 %s（维护者要求落库）", required)
@@ -123,7 +104,7 @@ func TestParseAcademic_NoTableFails(t *testing.T) {
 
 // GBK 字节流：解析前必须先按 GBK 解码，否则中文全是乱码。
 func TestParseAcademic_GBKBytes(t *testing.T) {
-	// 用 GBK 编码构造同一个页面（部分字段），验证按 GBK 解码能出中文。
+
 	page := `<table class="tablebody">
 <tr class="g_column"><td>学号</td><td>姓名</td><td>专业</td></tr>
 <tr class="g_body_2"><td>202500001</td><td>张三</td><td>数据科学与大数据技术</td></tr>
@@ -169,7 +150,7 @@ func TestParseAcademic_PrefersNewMajorWhenPresent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseAcademic: %v", err)
 	}
-	// 实测两者相同，所以取哪个都一样；但必须**确定性地**取一个，不能随列序变。
+
 	if got.Major != "旧专业" && got.Major != "新专业X" {
 		t.Fatalf("专业取值不明确：%q", got.Major)
 	}
@@ -179,3 +160,80 @@ func TestParseAcademic_PrefersNewMajorWhenPresent(t *testing.T) {
 }
 
 var _ = strings.TrimSpace
+
+// buildBjibenPage 用实测表头构造一个最小可解析页面。
+func buildBjibenPage(headers []string, values []string) []byte {
+	var hb, vb strings.Builder
+	for _, h := range headers {
+		hb.WriteString("<td>" + h + "</td>")
+	}
+	for _, v := range values {
+		vb.WriteString("<td>" + v + "</td>")
+	}
+	return []byte("<table class=\"tablebody\"><tr class=\"g_column\">" + hb.String() +
+		"</tr><tr class=\"g_body_2\">" + vb.String() + "</tr></table>")
+}
+
+func TestParseAcademic_AllBjibenFields(t *testing.T) {
+	headers := []string{
+		"考生号", "学号", "姓名", "性别", "系别", "专业", "学制", "培养层次",
+		"年级", "班级", "新专业", "新班级", "学籍状态", "入学日期", "民族",
+		"政治面貌", "家庭通讯地址", "火车站点", "个人电话", "家庭电话", "特长",
+	}
+	values := []string{
+		"2511010101", "202500001", "张三", "男", "信息工程学院", "数据科学与大数据技术",
+		"四年", "本科", "2025", "大数据202503", "数据科学与大数据技术", "大数据202503",
+		"在读", "2025-09-01", "汉族", "群众", "乌鲁木齐", "乌鲁木齐站",
+		"13800138000", "0991-0000000", "编程",
+	}
+
+	ac, err := schoolauth.ParseAcademic(buildBjibenPage(headers, values))
+	if err != nil {
+		t.Fatalf("ParseAcademic: %v", err)
+	}
+
+	checks := map[string][2]string{
+		"ExamNo":           {ac.ExamNo, "2511010101"},
+		"StudentNo":        {ac.StudentNo, "202500001"},
+		"Name":             {ac.Name, "张三"},
+		"Gender":           {ac.Gender, "男"},
+		"College":          {ac.College, "信息工程学院"},
+		"Major":            {ac.Major, "数据科学与大数据技术"},
+		"StudyDuration":    {ac.StudyDuration, "四年"},
+		"EducationLevel":   {ac.EducationLevel, "本科"},
+		"Grade":            {ac.Grade, "2025"},
+		"ClassName":        {ac.ClassName, "大数据202503"},
+		"NewMajor":         {ac.NewMajor, "数据科学与大数据技术"},
+		"NewClassName":     {ac.NewClassName, "大数据202503"},
+		"EnrollmentStatus": {ac.EnrollmentStatus, "在读"},
+		"EnrollmentDate":   {ac.EnrollmentDate, "2025-09-01"},
+		"Nation":           {ac.Nation, "汉族"},
+		"PoliticalStatus":  {ac.PoliticalStatus, "群众"},
+		"HomeAddress":      {ac.HomeAddress, "乌鲁木齐"},
+		"TrainStation":     {ac.TrainStation, "乌鲁木齐站"},
+		"PersonalPhone":    {ac.PersonalPhone, "13800138000"},
+		"HomePhone":        {ac.HomePhone, "0991-0000000"},
+		"Specialty":        {ac.Specialty, "编程"},
+	}
+	for name, pair := range checks {
+		if pair[0] != pair[1] {
+			t.Errorf("%s 解析错误：期望 %q，实际 %q", name, pair[1], pair[0])
+		}
+	}
+}
+
+// 「新专业」含「专业」：必须取到各自正确的值，不能串。
+func TestParseAcademic_NewMajorDoesNotShadowMajor(t *testing.T) {
+	headers := []string{"学号", "姓名", "专业", "新专业"}
+	values := []string{"202500001", "张三", "老专业名", "新专业名"}
+	ac, err := schoolauth.ParseAcademic(buildBjibenPage(headers, values))
+	if err != nil {
+		t.Fatalf("ParseAcademic: %v", err)
+	}
+	if ac.Major != "老专业名" {
+		t.Fatalf("Major 被新专业串值：%q", ac.Major)
+	}
+	if ac.NewMajor != "新专业名" {
+		t.Fatalf("NewMajor 错误：%q", ac.NewMajor)
+	}
+}
