@@ -2,12 +2,12 @@ package feed
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
-
-	"nongyu-backend-plus/internal/pagination"
 )
 
 // 单页条数上限。客户端传更大值时按上限处理而不是报错——
@@ -74,11 +74,11 @@ func (s *Service) List(ctx context.Context, q Query, cursorRaw string, limit int
 	// 游标解析
 	after := Cursor{}
 	if raw := strings.TrimSpace(cursorRaw); raw != "" {
-		c, ok := pagination.Decode(raw)
+		c, ok := DecodeCursor(raw)
 		if !ok {
 			return page, ErrInvalidCursor
 		}
-		after = FromPagination(c.Time, c.ID, c.Flag)
+		after = c
 	}
 
 	items, hasMore, err := s.repo.List(ctx, q, after, limit)
@@ -89,9 +89,18 @@ func (s *Service) List(ctx context.Context, q Query, cursorRaw string, limit int
 	page.HasMore = hasMore
 
 	// 下一页游标取本页最后一条。
+	//
+	// Layer 必须用**同一时刻**重算：repo 返回的 items 没带 layer 字段，
+	// 而游标需要它来保证跨层翻页的确定性。
+	now := s.now()
 	if hasMore && len(items) > 0 {
 		last := items[len(items)-1]
-		page.Next = Cursor{Pinned: last.Pinned, FeedAt: last.FeedAt, ID: last.ID}
+		page.Next = Cursor{
+			Layer:  int(LayerOf(last, now)),
+			Pinned: last.Pinned,
+			FeedAt: last.FeedAt,
+			ID:     last.ID,
+		}
 	}
 	return page, nil
 }
@@ -114,8 +123,63 @@ func (s *Service) Get(ctx context.Context, id int64) (*Item, error) {
 
 // EncodeCursor 把游标编成不透明串（供 handler 输出）。
 //
-// 转调全仓共享实现：它已处理「UnixNano 精度」这个曾经踩过的坑
-// （用毫秒会让同一毫秒内的多行在翻页时被整批跳过）。
+// 为什么不复用 pagination.Encode：它只有 (Time, ID, Flag bool) 三个维度，
+// 装不下 Layer(0~3)。而改共享包会影响公告/帖子/消息三个域——不值得为了
+// 一个域的额外维度去动公共契约。
+//
+// 编码格式：base64url("<unixNano>|<id>|<layer>|<pinned 0|1>")
+//
+// **必须用 UnixNano**：PG timestamptz 是微秒精度，毫秒编码会让同一毫秒内的
+// 多行在翻页时被整批跳过——这是本项目在公告域踩过的真实 bug
+// （见 internal/pagination 的包注释）。
 func EncodeCursor(c Cursor) string {
-	return pagination.Encode(pagination.Cursor{Time: c.FeedAt, ID: c.ID, Flag: c.Pinned})
+	pin := "0"
+	if c.Pinned {
+		pin = "1"
+	}
+	raw := strconv.FormatInt(c.FeedAt.UnixNano(), 10) + "|" +
+		strconv.FormatInt(c.ID, 10) + "|" +
+		strconv.Itoa(c.Layer) + "|" + pin
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+// DecodeCursor 解析游标。空串返回零值（第一页）。
+//
+// 任何格式问题都返回 ok=false，由调用方映射成 invalid_cursor。
+// 兼容性：3 段（旧格式，无 layer）按 layer=0 处理，
+// 避免客户端在灰度期间持有旧游标时分页突然报错。
+func DecodeCursor(raw string) (Cursor, bool) {
+	if strings.TrimSpace(raw) == "" {
+		return Cursor{}, true
+	}
+	dec, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return Cursor{}, false
+	}
+	parts := strings.Split(string(dec), "|")
+	if len(parts) != 3 && len(parts) != 4 {
+		return Cursor{}, false
+	}
+	ns, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil {
+		return Cursor{}, false
+	}
+	id, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		return Cursor{}, false
+	}
+
+	// 3 段旧格式：(ns, id, pinned)
+	if len(parts) == 3 {
+		pinned := parts[2] == "1"
+		return Cursor{FeedAt: time.Unix(0, ns).UTC(), ID: id, Layer: 0, Pinned: pinned}, true
+	}
+
+	// 4 段新格式：(ns, id, layer, pinned)
+	layer, err := strconv.Atoi(parts[2])
+	if err != nil || layer < 0 || int(Layer(layer)) > int(LayerCold) {
+		return Cursor{}, false
+	}
+	pinned := parts[3] == "1"
+	return Cursor{FeedAt: time.Unix(0, ns).UTC(), ID: id, Layer: layer, Pinned: pinned}, true
 }

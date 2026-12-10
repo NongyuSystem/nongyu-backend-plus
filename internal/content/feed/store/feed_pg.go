@@ -73,19 +73,20 @@ func (r *FeedPGRepo) Upsert(ctx context.Context, it *feed.Item) error {
 	const q = `
 INSERT INTO feed_items (
     source_type, source_id, title, summary, cover_url,
-    feed_at, pinned, expires_at, search_text, payload,
+    feed_at, pinned, expires_at, signup_end_at, search_text, payload,
     created_at, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)
 ON CONFLICT (source_type, source_id) DO UPDATE SET
-    title       = EXCLUDED.title,
-    summary     = EXCLUDED.summary,
-    cover_url   = EXCLUDED.cover_url,
-    feed_at     = EXCLUDED.feed_at,
-    pinned      = EXCLUDED.pinned,
-    expires_at  = EXCLUDED.expires_at,
-    search_text = EXCLUDED.search_text,
-    payload     = EXCLUDED.payload,
-    updated_at  = $11
+    title         = EXCLUDED.title,
+    summary       = EXCLUDED.summary,
+    cover_url     = EXCLUDED.cover_url,
+    feed_at       = EXCLUDED.feed_at,
+    pinned        = EXCLUDED.pinned,
+    expires_at    = EXCLUDED.expires_at,
+    signup_end_at = EXCLUDED.signup_end_at,
+    search_text   = EXCLUDED.search_text,
+    payload       = EXCLUDED.payload,
+    updated_at    = $12
     -- created_at 刻意不在 SET 列表里：它是「首次进入流」的锚点，
     -- 被同步刷新会让「这条内容什么时候上的流」永久失真。
 RETURNING id`
@@ -97,7 +98,7 @@ RETURNING id`
 	now := r.nowFn()
 	err := r.pool.QueryRow(ctx, q,
 		string(it.SourceType), it.SourceID, it.Title, it.Summary, it.CoverURL,
-		it.FeedAt, it.Pinned, it.ExpiresAt, it.SearchText, payload, now,
+		it.FeedAt, it.Pinned, it.ExpiresAt, it.SignupEndAt, it.SearchText, payload, now,
 	).Scan(&it.ID)
 	if err != nil {
 		return fmt.Errorf("feed: upsert 失败：%w", err)
@@ -105,12 +106,34 @@ RETURNING id`
 	return nil
 }
 
+// layerExpr 是 SQL 侧的分层表达式，必须与 feed.LayerOf 逐字对应。
+//
+// 分层规则（与 Go 侧同步维护，改动时两处一起改）：
+//
+//	0 置顶
+//	1 二课帖且报名将在 20 分钟内截止  ←「最活跃」
+//	2 常规
+//	3 二课帖已截止（24 小时内）
+//
+// 为什么用 CASE 而不是把一个连续分数写进 ORDER BY：
+// 分数随时间变化会让游标失效（翻页时前面的行重新排上来，用户看到重复条目）。
+// 离散层在两次请求之间稳定。
+const layerExpr = `CASE
+        WHEN pinned THEN 0
+        WHEN source_type = 'secondclass_post' AND signup_end_at IS NOT NULL
+             AND signup_end_at > $NOW AND signup_end_at <= $NOW + interval '20 minutes' THEN 1
+        WHEN source_type = 'secondclass_post' AND signup_end_at IS NOT NULL
+             AND signup_end_at <= $NOW THEN 3
+        ELSE 2
+    END`
+
 // List 按 Query 取一页。
 //
 // 实现要点：
-//   - 游标条件写成三元组比较，与索引顺序一致，避免退化成全表扫；
-//   - 多取一条判断 hasMore，比 COUNT(*) 便宜得多（后者要扫完整个结果集）；
-//   - 搜索与筛选同时存在时**先筛选后搜索**，让索引先缩小集合。
+//   - 游标是四元组 (layer, feed_at, id)，与索引顺序一致；
+//   - 多取一条判断 hasMore，比 COUNT(*) 便宜得多；
+//   - 搜索与筛选同时存在时**先筛选后搜索**，让索引先缩小集合；
+//   - 无搜索时**排除过期二课帖**（推荐场景），有搜索时保留（检索场景）。
 func (r *FeedPGRepo) List(ctx context.Context, q feed.Query, after feed.Cursor, limit int) ([]*feed.Item, bool, error) {
 	if limit <= 0 {
 		return nil, false, nil
@@ -129,6 +152,20 @@ func (r *FeedPGRepo) List(ctx context.Context, q feed.Query, after feed.Cursor, 
 
 	conds = append(conds, "deleted_at IS NULL")
 	conds = append(conds, fmt.Sprintf("(expires_at IS NULL OR expires_at > $%d)", nowIdx))
+
+	hasKeyword := strings.TrimSpace(q.Keyword) != ""
+	// 无搜索时：已截止超过 24 小时的二课帖不展示。
+	//
+	// 为什么有搜索时保留：无搜索是「推荐」（只给现在能用的），
+	// 有搜索是「检索」（用户明确在找，可能是历史活动）。
+	// 把历史内容藏起来会让搜索「搜不到明明存在的东西」。
+	if !hasKeyword {
+		conds = append(conds, fmt.Sprintf(`NOT (
+            source_type = 'secondclass_post'
+            AND signup_end_at IS NOT NULL
+            AND signup_end_at < $%d - interval '24 hours'
+        )`, nowIdx))
+	}
 
 	// 筛选：来源
 	if q.Source != "" {
@@ -155,36 +192,58 @@ func (r *FeedPGRepo) List(ctx context.Context, q feed.Query, after feed.Cursor, 
 		conds = append(conds, fmt.Sprintf("search_text ILIKE $%d", len(args)))
 	}
 
-	// 游标：三元组严格小于。
+	// 游标：四元组 (layer, feed_at, id) 严格排在 after 之后。
 	//
-	// 展开成人能看懂的等价形式而不是行值比较 (a,b,c) < ($1,$2,$3)：
-	// 行值比较在 pinned 为 DESC、其余 DESC 的混合方向下会判错，
-	// 展开后每项方向明确，也不会被优化器误解。
+	// 展开成显式 OR 而不是行值比较：混合方向（layer ASC, feed_at DESC）
+	// 下行值比较会判错，展开后每项方向明确。
+	//
+	// 单独存到 cursorCond 而不是并进 conds：它引用了 layer 别名，
+	// 而 layer 是外层 CTE 算出来的，不能出现在 base CTE 的 WHERE 里。
+	var cursorCond string
 	if !after.Zero() {
-		args = append(args, after.Pinned)
-		p := len(args)
+		args = append(args, after.Layer)
+		l := len(args)
 		args = append(args, after.FeedAt)
 		t := len(args)
 		args = append(args, after.ID)
 		i := len(args)
-		conds = append(conds, fmt.Sprintf(
-			// pinned DESC 下的「更靠后」：pinned 更小，或 pinned 相等且时间更早，
-			// 或三者都相等但 id 更小。
-			"(pinned < $%d OR (pinned = $%d AND feed_at < $%d) OR (pinned = $%d AND feed_at = $%d AND id < $%d))",
-			p, p, t, p, t, i))
+		cursorCond = fmt.Sprintf(
+			// layer 更小 = 更靠前，所以「在 after 之后」是 layer 更大；
+			// 同层内 feed_at 更早、id 更小。
+			"(layer > $%d OR (layer = $%d AND feed_at < $%d) OR (layer = $%d AND feed_at = $%d AND id < $%d))",
+			l, l, t, l, t, i)
 	}
 
 	args = append(args, limit+1) // 多取一条判 hasMore
 	limitIdx := len(args)
 
+	// 两段 CTE：
+	//   base   做所有不依赖 layer 的过滤（含搜索与「无搜索时排除过期二课帖」）
+	//   ranked 在 base 之上算出 layer
+	// 游标条件放在**最外层** WHERE，因为只有那里能引用 layer 别名。
+	layerSQL := strings.ReplaceAll(layerExpr, "$NOW", fmt.Sprintf("$%d", nowIdx))
+
+	outerWhere := "TRUE"
+	if cursorCond != "" {
+		outerWhere = cursorCond
+	}
+
 	query := fmt.Sprintf(`
+WITH base AS (
+    SELECT id, source_type, source_id, title, summary, cover_url,
+           feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+           (source_type = 'ad') AS sponsored
+    FROM feed_items
+    WHERE %s
+), ranked AS (
+    SELECT *, (%s) AS layer FROM base
+)
 SELECT id, source_type, source_id, title, summary, cover_url,
-       feed_at, pinned, expires_at, search_text, payload,
-       (source_type = 'ad') AS sponsored
-FROM feed_items
+       feed_at, pinned, expires_at, signup_end_at, search_text, payload, sponsored
+FROM ranked
 WHERE %s
-ORDER BY pinned DESC, feed_at DESC, id DESC
-LIMIT $%d`, strings.Join(conds, " AND "), limitIdx)
+ORDER BY layer ASC, feed_at DESC, id DESC
+LIMIT $%d`, strings.Join(conds, " AND "), layerSQL, outerWhere, limitIdx)
 
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -198,7 +257,8 @@ LIMIT $%d`, strings.Join(conds, " AND "), limitIdx)
 		var st string
 		if err := rows.Scan(
 			&it.ID, &st, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
-			&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SearchText, &it.Payload,
+			&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupEndAt,
+			&it.SearchText, &it.Payload,
 			&it.Sponsored,
 		); err != nil {
 			return nil, false, fmt.Errorf("feed: 扫描行失败：%w", err)
@@ -221,7 +281,7 @@ LIMIT $%d`, strings.Join(conds, " AND "), limitIdx)
 func (r *FeedPGRepo) FindByID(ctx context.Context, id int64) (*feed.Item, error) {
 	const q = `
 SELECT id, source_type, source_id, title, summary, cover_url,
-       feed_at, pinned, expires_at, search_text, payload,
+       feed_at, pinned, expires_at, signup_end_at, search_text, payload,
        (source_type = 'ad') AS sponsored
 FROM feed_items WHERE id = $1`
 
@@ -229,7 +289,8 @@ FROM feed_items WHERE id = $1`
 	var st string
 	err := r.pool.QueryRow(ctx, q, id).Scan(
 		&it.ID, &st, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
-		&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SearchText, &it.Payload,
+		&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupEndAt,
+		&it.SearchText, &it.Payload,
 		&it.Sponsored,
 	)
 	if err != nil {

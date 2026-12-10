@@ -118,6 +118,12 @@ type Item struct {
 	// ExpiresAt 过期时刻；nil 表示长期有效。查询时过滤，不物理删除。
 	ExpiresAt *time.Time
 
+	// SignupEndAt 是二课帖的报名截止时刻（其它来源恒为 nil）。
+	//
+	// 单独一列而不是留在 payload 里：判层与过滤都要拿它和 now 比较，
+	// 在 JSONB 上比较会让查询退化成顺序扫描（见 migrations/0021）。
+	SignupEndAt *time.Time
+
 	// SearchText 参与搜索的可读文本（标题 + 摘要 + 正文摘录）。
 	SearchText string
 

@@ -91,6 +91,166 @@ func applyFeedSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
+// TestPGLayerOrder 验证 PG 侧的分层排序与内存实现一致。
+//
+// 这条专门盯 layerExpr 那个 CASE：它是 SQL 里唯一一处「领域规则写在字符串里」，
+// 最容易与 Go 侧的 feed.LayerOf 漂移。
+func TestPGLayerOrder(t *testing.T) {
+	svc := newPGService(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	// 置顶（最旧，但必须第一）
+	pinned, _ := feed.FromAnnouncement(1, "置顶通知", "", true, base.Add(-100*time.Hour), nil)
+	if err := svc.Upsert(ctx, pinned); err != nil {
+		t.Fatalf("写入失败：%v", err)
+	}
+	// 活跃二课帖（10 分钟后截止）
+	in10 := base.Add(10 * time.Minute)
+	hot, _ := feed.BuildItem(feed.SourceInput{
+		SourceType: feed.SourceSecondclassPost, SourceID: 2, Title: "即将截止",
+		PublishedAt: base.Add(-1 * time.Hour), SignupEndAt: &in10,
+	})
+	if err := svc.Upsert(ctx, hot); err != nil {
+		t.Fatalf("写入失败：%v", err)
+	}
+	// 普通帖子
+	normal, _ := feed.FromPost(3, "普通帖子", "", "", "", base.Add(-1*time.Hour))
+	if err := svc.Upsert(ctx, normal); err != nil {
+		t.Fatalf("写入失败：%v", err)
+	}
+	// 已截止（1 小时前，仍在 24 小时内保留期）
+	over := base.Add(-1 * time.Hour)
+	cold, _ := feed.BuildItem(feed.SourceInput{
+		SourceType: feed.SourceSecondclassPost, SourceID: 4, Title: "已截止",
+		PublishedAt: base.Add(-1 * time.Hour), SignupEndAt: &over,
+	})
+	if err := svc.Upsert(ctx, cold); err != nil {
+		t.Fatalf("写入失败：%v", err)
+	}
+
+	page, err := svc.List(ctx, feed.Query{}, "", 10)
+	if err != nil {
+		t.Fatalf("List 失败：%v", err)
+	}
+	if len(page.Items) != 4 {
+		t.Fatalf("应有 4 条，实际 %d", len(page.Items))
+	}
+
+	want := []string{"置顶通知", "即将截止", "普通帖子", "已截止"}
+	got := make([]string, len(page.Items))
+	for i, it := range page.Items {
+		got[i] = it.Title
+	}
+	for i, w := range want {
+		if got[i] != w {
+			t.Fatalf("PG 层序应为 %v，实际 %v", want, got)
+		}
+	}
+}
+
+// TestPGHidesOldExpiredWithoutKeyword 验证 PG 侧「无搜索隐藏过期、有搜索保留」。
+func TestPGHidesOldExpiredWithoutKeyword(t *testing.T) {
+	svc := newPGService(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	old := base.Add(-25 * time.Hour)
+	it, _ := feed.BuildItem(feed.SourceInput{
+		SourceType: feed.SourceSecondclassPost, SourceID: 1, Title: "太老的二课帖",
+		PublishedAt: base.Add(-26 * time.Hour), SignupEndAt: &old,
+	})
+	if err := svc.Upsert(ctx, it); err != nil {
+		t.Fatalf("写入失败：%v", err)
+	}
+
+	// 无搜索：隐藏
+	page, err := svc.List(ctx, feed.Query{}, "", 10)
+	if err != nil {
+		t.Fatalf("List 失败：%v", err)
+	}
+	if len(page.Items) != 0 {
+		t.Fatalf("无搜索时应隐藏过期二课帖，实际 %d 条", len(page.Items))
+	}
+
+	// 有搜索：保留
+	page2, err := svc.List(ctx, feed.Query{Keyword: "太老"}, "", 10)
+	if err != nil {
+		t.Fatalf("搜索失败：%v", err)
+	}
+	if len(page2.Items) != 1 {
+		t.Fatalf("有搜索时应保留，实际 %d 条", len(page2.Items))
+	}
+}
+
+// TestPGLayerCursorPagination 验证 PG 侧跨层翻页不重不漏。
+func TestPGLayerCursorPagination(t *testing.T) {
+	svc := newPGService(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	// 三个层各 3 条
+	for i := 0; i < 3; i++ {
+		at := base.Add(-time.Duration(i) * time.Minute)
+		it, _ := feed.BuildItem(feed.SourceInput{
+			SourceType: feed.SourcePost, SourceID: int64(i + 1),
+			Title: "普通", PublishedAt: at,
+		})
+		if err := svc.Upsert(ctx, it); err != nil {
+			t.Fatalf("写入失败：%v", err)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		signup := base.Add(time.Duration(10+i) * time.Minute)
+		at := base.Add(-time.Duration(i) * time.Minute)
+		it, _ := feed.BuildItem(feed.SourceInput{
+			SourceType: feed.SourceSecondclassPost, SourceID: int64(100 + i),
+			Title: "活跃", PublishedAt: at, SignupEndAt: &signup,
+		})
+		if err := svc.Upsert(ctx, it); err != nil {
+			t.Fatalf("写入失败：%v", err)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		over := base.Add(-time.Duration(1+i) * time.Hour)
+		at := base.Add(-time.Duration(i) * time.Minute)
+		it, _ := feed.BuildItem(feed.SourceInput{
+			SourceType: feed.SourceSecondclassPost, SourceID: int64(200 + i),
+			Title: "已截止", PublishedAt: at, SignupEndAt: &over,
+		})
+		if err := svc.Upsert(ctx, it); err != nil {
+			t.Fatalf("写入失败：%v", err)
+		}
+	}
+
+	seen := map[int64]bool{}
+	cursor := ""
+	pages := 0
+	for {
+		page, err := svc.List(ctx, feed.Query{}, cursor, 4)
+		if err != nil {
+			t.Fatalf("List 失败：%v", err)
+		}
+		for _, it := range page.Items {
+			if seen[it.ID] {
+				t.Fatalf("ID=%d 在 PG 侧翻页中重复", it.ID)
+			}
+			seen[it.ID] = true
+		}
+		pages++
+		if !page.HasMore {
+			break
+		}
+		cursor = feed.EncodeCursor(page.Next)
+		if pages > 10 {
+			t.Fatal("翻页次数异常")
+		}
+	}
+	if len(seen) != 9 {
+		t.Fatalf("应遍历 9 条，实际 %d（PG 侧跨层漏条）", len(seen))
+	}
+}
+
 // TestPGAndMemoryAgree 用同一套场景跑两个实现，逐条比对结果。
 func TestPGAndMemoryAgree(t *testing.T) {
 	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -118,7 +278,7 @@ func TestPGAndMemoryAgree(t *testing.T) {
 		a2, e4 := feed.FromAnnouncement(2, "过期通知", "旧", false, base.Add(-2*time.Hour), &past)
 		mustUpsert(a2, e4)
 
-		s1, e5 := feed.FromSecondclassPost(1, "二课篮球", "活动", "", base.Add(-2*time.Hour))
+		s1, e5 := feed.FromSecondclassPost(1, "二课篮球", "活动", "", base.Add(-2*time.Hour), "")
 		mustUpsert(s1, e5)
 	}
 

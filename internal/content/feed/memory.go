@@ -66,7 +66,10 @@ func (r *MemoryRepo) Upsert(_ context.Context, it *Item) error {
 	return nil
 }
 
-// List 按 Query 取一页，排序与 PG 实现一致。
+// List 按 Query 取一页，排序与过滤与 PG 实现一致。
+//
+// 分层规则见 layer.go 的 LayerOf / ShouldShow：
+// 内存与 PG 是两套写法，任何一处语义不同都会让测试与线上不符。
 func (r *MemoryRepo) List(_ context.Context, q Query, after Cursor, limit int) ([]*Item, bool, error) {
 	if limit <= 0 {
 		return nil, false, nil
@@ -75,10 +78,16 @@ func (r *MemoryRepo) List(_ context.Context, q Query, after Cursor, limit int) (
 	defer r.mu.RUnlock()
 
 	now := r.now()
+	hasKeyword := strings.TrimSpace(q.Keyword) != ""
+
 	var out []*Item
 	for _, it := range r.items {
 		// 固定过滤：未删 + 未过期
 		if it.ExpiresAt != nil && !it.ExpiresAt.After(now) {
+			continue
+		}
+		// A 方案：无搜索时排除已截止超过 24 小时的二课帖
+		if !ShouldShow(it, now, hasKeyword) {
 			continue
 		}
 		// 筛选
@@ -100,31 +109,25 @@ func (r *MemoryRepo) List(_ context.Context, q Query, after Cursor, limit int) (
 				continue
 			}
 		}
+		// 游标：四元组
+		if !after.Zero() && !afterLess(it, now, after) {
+			continue
+		}
 		out = append(out, it)
 	}
 
-	// 排序：pinned DESC, feed_at DESC, id DESC
+	// 排序：layer ASC, feed_at DESC, id DESC
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
-		if a.Pinned != b.Pinned {
-			return a.Pinned // true 在前
+		la, lb := LayerOf(a, now), LayerOf(b, now)
+		if la != lb {
+			return la < lb
 		}
 		if !a.FeedAt.Equal(b.FeedAt) {
 			return a.FeedAt.After(b.FeedAt)
 		}
 		return a.ID > b.ID
 	})
-
-	// 游标：严格排在 after 之后
-	if !after.Zero() {
-		filtered := out[:0]
-		for _, it := range out {
-			if afterLess(it, after) {
-				filtered = append(filtered, it)
-			}
-		}
-		out = filtered
-	}
 
 	hasMore := len(out) > limit
 	if hasMore {
@@ -133,10 +136,11 @@ func (r *MemoryRepo) List(_ context.Context, q Query, after Cursor, limit int) (
 	return out, hasMore, nil
 }
 
-// afterLess 判断 it 是否严格排在游标之后（与 SQL 的三元组条件等价）。
-func afterLess(it *Item, c Cursor) bool {
-	if it.Pinned != c.Pinned {
-		return !it.Pinned // 游标是 pinned=true 时，false 的行都在其后
+// afterLess 判断 it 是否严格排在游标之后（与 SQL 的四元组条件等价）。
+func afterLess(it *Item, now time.Time, c Cursor) bool {
+	l := int(LayerOf(it, now))
+	if l != c.Layer {
+		return l > c.Layer // layer 更大 = 更靠后
 	}
 	if !it.FeedAt.Equal(c.FeedAt) {
 		return it.FeedAt.Before(c.FeedAt)

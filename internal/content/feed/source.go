@@ -55,6 +55,13 @@ type SourceInput struct {
 
 	// Extra 是源特有字段，会原样进 payload。
 	Extra map[string]any
+
+	// SignupEndAt 仅二课帖使用：报名截止时刻。
+	//
+	// 用它判「最活跃」（截止前 20 分钟）与「已截止过久则不展示」。
+	// 由调用方从上游的 signupEndTime 字符串解析后填入；
+	// 解析失败时留零值——此时该条按常规处理，不隐藏也不加速。
+	SignupEndAt *time.Time
 }
 
 // BuildItem 把 SourceInput 翻译成流条目。
@@ -97,9 +104,27 @@ func BuildItem(in SourceInput) (*Item, error) {
 		in.Title, in.Summary, in.BodyText,
 	}, " "))
 
+	// 二课帖的报名截止时间要进 payload 一份（客户端展示用），
+	// 同时提升到 SignupEndAt 列（判层与过滤用，见 migrations/0021）。
+	extra := in.Extra
+	if in.SignupEndAt != nil {
+		if extra == nil {
+			extra = map[string]any{}
+		} else {
+			// 复制一份再改：Extra 可能由调用方复用，
+			// 直接改原 map 会让调用方看到被我们塞进去的字段。
+			cp := make(map[string]any, len(extra)+1)
+			for k, v := range extra {
+				cp[k] = v
+			}
+			extra = cp
+		}
+		extra["signupEndTime"] = in.SignupEndAt.UTC().Format(time.RFC3339)
+	}
+
 	payload := []byte("{}")
-	if len(in.Extra) > 0 {
-		b, err := json.Marshal(in.Extra)
+	if len(extra) > 0 {
+		b, err := json.Marshal(extra)
 		if err != nil {
 			return nil, errors.Join(ErrInvalidItem, errors.New("payload 无法序列化"))
 		}
@@ -107,16 +132,17 @@ func BuildItem(in SourceInput) (*Item, error) {
 	}
 
 	it := &Item{
-		SourceType: in.SourceType,
-		SourceID:   in.SourceID,
-		Title:      in.Title,
-		Summary:    in.Summary,
-		CoverURL:   in.CoverURL,
-		FeedAt:     feedAt,
-		Pinned:     in.Pinned,
-		ExpiresAt:  in.ExpiresAt,
-		SearchText: TruncateRunes(searchText, 4000),
-		Payload:    payload,
+		SourceType:  in.SourceType,
+		SourceID:    in.SourceID,
+		Title:       in.Title,
+		Summary:     in.Summary,
+		CoverURL:    in.CoverURL,
+		FeedAt:      feedAt,
+		Pinned:      in.Pinned,
+		ExpiresAt:   in.ExpiresAt,
+		SignupEndAt: in.SignupEndAt,
+		SearchText:  TruncateRunes(searchText, 4000),
+		Payload:     payload,
 	}
 	if err := it.Validate(); err != nil {
 		return nil, err
@@ -167,8 +193,16 @@ func FromAnnouncement(id int64, title, body string, pinned bool,
 //
 // 注意：二课内容是**外部源**，由客户端回灌（见 secondclass 的缓存哲学）。
 // 这里只负责把回灌的数据转成流条目，不做任何抓取。
+//
+// signupEndRaw 是上游的 signupEndTime 原始字符串。解析交给 ParseFlexibleTime：
+// 上游没有固定格式（schema 只声明 string），解析失败时留 nil——
+// 该条会按常规处理，不隐藏也不加速。**不猜格式、不默认过期**。
 func FromSecondclassPost(id int64, title, body, coverURL string,
-	publishedAt time.Time) (*Item, error) {
+	publishedAt time.Time, signupEndRaw string) (*Item, error) {
+	var signupEnd *time.Time
+	if t, ok := ParseFlexibleTime(signupEndRaw); ok {
+		signupEnd = &t
+	}
 	return BuildItem(SourceInput{
 		SourceType:  SourceSecondclassPost,
 		SourceID:    id,
@@ -177,6 +211,7 @@ func FromSecondclassPost(id int64, title, body, coverURL string,
 		CoverURL:    coverURL,
 		PublishedAt: publishedAt,
 		BodyText:    body,
+		SignupEndAt: signupEnd,
 	})
 }
 

@@ -35,10 +35,17 @@ type Repo interface {
 
 // Cursor 是流的分页游标。
 //
-// 三元组 (Pinned, FeedAt, ID) 与 SQL 的 ORDER BY 逐字对应。
-// 直接复用 internal/pagination 的编码（那里已经处理了 UnixNano 精度问题），
-// 这里只是给它一个语义化的类型名，避免参数到处传裸 pagination.Cursor。
+// 四元组 (Layer, FeedAt, ID, Pinned) 与 SQL 的 ORDER BY 逐字对应。
+//
+// 为什么要有 Layer：A 方案引入分层排序后，同一行在不同时刻可能落在不同层。
+// 只按 feed_at 翻页会在跨层时重复或漏条。带上 Layer 后，
+// 「翻到第 3 页」这个动作有确定的边界。
+//
+// 直接复用 internal/pagination 的编码（那里已处理 UnixNano 精度问题）。
 type Cursor struct {
+	// Layer 是 FeedAt 所属的层，0~3。
+	Layer int
+	// Pinned 保留以兼容旧游标（旧格式只有 pinned 维度）。
 	Pinned bool
 	FeedAt time.Time
 	ID     int64
@@ -48,6 +55,11 @@ type Cursor struct {
 func (c Cursor) Zero() bool { return c.ID == 0 && c.FeedAt.IsZero() }
 
 // FromPagination 把共享游标转成本域游标。
+//
+// pagination.Cursor 只有 Time/ID/Flag 三个维度，装不下 Layer。
+// 因此把 Layer 塞进 ID 的高位不可行（ID 是 int64 主键，会破坏范围）。
+// 实际做法见 EncodeCursor / DecodeCursor：把 layer 编进 Flag 的扩展位。
+// 这个函数只转换共有维度，Layer 由调用方另行赋值。
 func FromPagination(t time.Time, id int64, pinned bool) Cursor {
 	return Cursor{Pinned: pinned, FeedAt: t, ID: id}
 }
