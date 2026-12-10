@@ -1,15 +1,16 @@
-// Package secondclass 的 dataType 受控词表：A 组 12 个 + B 组 24 个读类数据类型。
-//
-// 规格 §6.8：A 组 13 个接口（12 读 + 1 写 saveReportCardSetting）按数据形态归并成
-// 12 个 dataType；B 组 48 个接口里 35 个读接口按分组名归并为 24 个 dataType；
-// 写类（A 组 1 + B 组 13）不建 dataType、不落缓存。这里是整个读子域的唯一事实源：
-// 路由白名单、schema 校验、TTL、配方、审计 Target 全从这里读。
-//
-// 「必须过白名单」：URL 里的字符串一律先过 ParseDataType，未知名直接 400，
-// 绝不把用户输入直接拼进缓存键（规格 §6.8 / §6.9）。
 package secondclass
 
-import "time"
+import (
+	"bytes"
+	"embed"
+	"fmt"
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"io/fs"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
 
 // DataType 是二课回传数据的类型标识（受控词表）。
 type DataType string
@@ -130,8 +131,7 @@ type dataTypeSpec struct {
 // B 组里只有 actDetail / actList / actEditDetail / myCollectList / myActList 五条
 // 含用户态字段，其余 19 条是公共数据。
 var dataTypeSpecs = map[DataType]dataTypeSpec{
-	// ---- A 组 12 条（#73）----
-	// 全部是「我的」学分/成绩/排名/设置，与登录者强相关，必须按用户隔离。
+
 	DataTypeSecondclassCredit:  {ttl: ttlLong, shape: shapeObject, shared: false},
 	DataTypeApplyCredit:        {ttl: ttlLong, shape: shapeArray, shared: false},
 	DataTypeCreditRule:         {ttl: ttlLongest, shape: shapeWrapper, shared: true},
@@ -145,38 +145,32 @@ var dataTypeSpecs = map[DataType]dataTypeSpec{
 	DataTypeCreditDetailOfType: {ttl: ttlLong, shape: shapeArray, shared: false},
 	DataTypeReportCardPreview:  {ttl: ttlShort, shape: shapeObject, shared: false},
 
-	// ---- B 组 24 条（#74）----
-	// 短组：活动类（名额/状态变化快）。
-	// 判定依据是 schema/*.json 里**实际可能出现的字段**（不是 VO 猜测）：
-	// 含 collectFlag/signInTime/signBackTime/currentUserButton/currentUserIdentity/
-	// canJoin/evaluationScore/triviaStatus/bulletinReadFlag/signFlag/signUpTime/
-	// signOutTime 任一者即为私有。
-	DataTypeActDetail:       {ttl: ttlShort, shape: shapeObject, shared: false}, // collectFlag/signInTime/...
-	DataTypeActList:         {ttl: ttlShort, shape: shapeArray, shared: false},  // 同上 + canJoin
-	DataTypeActMemberList:   {ttl: ttlShort, shape: shapeArray, shared: true},   // 成员名单，无浏览者态
-	DataTypeActTriviaList:   {ttl: ttlShort, shape: shapeArray, shared: true},   // 花絮，uid 是作者
-	DataTypeActStatus:       {ttl: ttlShort, shape: shapeObject, shared: true},  // status/statusName/lever 纯配置
-	DataTypeActEditDetail:   {ttl: ttlShort, shape: shapeObject, shared: false}, // collectFlag/signInTime/...
-	DataTypeMyCollectList:   {ttl: ttlShort, shape: shapeArray, shared: false},  // signFlag/signUpTime
-	DataTypeMyActList:       {ttl: ttlShort, shape: shapeArray, shared: false},  // signFlag/signUpTime
-	DataTypeGroupSearchList: {ttl: ttlShort, shape: shapeArray, shared: true},   // 部落搜索结果
-	DataTypeUserSearchList:  {ttl: ttlShort, shape: shapeArray, shared: true},   // 用户搜索结果
-	// 中组：活动评价。
-	DataTypeActEvalList: {ttl: ttlMedium, shape: shapeArray, shared: true}, // 评价内容，uid 是评价作者
-	// 长组：字典/规则/基础数据。
+	DataTypeActDetail:       {ttl: ttlShort, shape: shapeObject, shared: false},
+	DataTypeActList:         {ttl: ttlShort, shape: shapeArray, shared: false},
+	DataTypeActMemberList:   {ttl: ttlShort, shape: shapeArray, shared: true},
+	DataTypeActTriviaList:   {ttl: ttlShort, shape: shapeArray, shared: true},
+	DataTypeActStatus:       {ttl: ttlShort, shape: shapeObject, shared: true},
+	DataTypeActEditDetail:   {ttl: ttlShort, shape: shapeObject, shared: false},
+	DataTypeMyCollectList:   {ttl: ttlShort, shape: shapeArray, shared: false},
+	DataTypeMyActList:       {ttl: ttlShort, shape: shapeArray, shared: false},
+	DataTypeGroupSearchList: {ttl: ttlShort, shape: shapeArray, shared: true},
+	DataTypeUserSearchList:  {ttl: ttlShort, shape: shapeArray, shared: true},
+
+	DataTypeActEvalList: {ttl: ttlMedium, shape: shapeArray, shared: true},
+
 	DataTypeActTypeDict:        {ttl: ttlLong, shape: shapeArray, shared: true},
 	DataTypeActLevelDict:       {ttl: ttlLong, shape: shapeArray, shared: true},
 	DataTypeActTagDict:         {ttl: ttlLong, shape: shapeArray, shared: true},
 	DataTypeActEvaluateTagDict: {ttl: ttlLong, shape: shapeArray, shared: true},
 	DataTypeActGroupDict:       {ttl: ttlLong, shape: shapeArray, shared: true},
 	DataTypeSchoolGroupDict:    {ttl: ttlLong, shape: shapeArray, shared: true},
-	DataTypeCollegeClassInfo:   {ttl: ttlLong, shape: shapeObject, shared: true},  // 学院班级字典
-	DataTypeFirstReviewPerson:  {ttl: ttlLong, shape: shapeArray, shared: true},   // 初审人名单
-	DataTypeGpsRange:           {ttl: ttlLong, shape: shapeArray, shared: true},   // GPS 半径配置
-	DataTypeImportMemberResult: {ttl: ttlLong, shape: shapeObject, shared: false}, // 本人导入批次结果
+	DataTypeCollegeClassInfo:   {ttl: ttlLong, shape: shapeObject, shared: true},
+	DataTypeFirstReviewPerson:  {ttl: ttlLong, shape: shapeArray, shared: true},
+	DataTypeGpsRange:           {ttl: ttlLong, shape: shapeArray, shared: true},
+	DataTypeImportMemberResult: {ttl: ttlLong, shape: shapeObject, shared: false},
 	DataTypeSchoolLogo:         {ttl: ttlLong, shape: shapeObject, shared: true},
-	DataTypeUploadFileDetail:   {ttl: ttlLong, shape: shapeObject, shared: false}, // 本人上传批次
-	DataTypeUploadResult:       {ttl: ttlLong, shape: shapeObject, shared: false}, // 本人上传结果
+	DataTypeUploadFileDetail:   {ttl: ttlLong, shape: shapeObject, shared: false},
+	DataTypeUploadResult:       {ttl: ttlLong, shape: shapeObject, shared: false},
 }
 
 // ParseDataType 把外部字符串解析成受控的 DataType。
@@ -194,7 +188,7 @@ func (d DataType) TTL() time.Duration {
 	if spec, ok := dataTypeSpecs[d]; ok {
 		return spec.ttl
 	}
-	// 未知类型不进入缓存路径（ParseDataType 已经拦过）；给最长档兜底，保守不误判为新鲜。
+
 	return ttlLongest
 }
 
@@ -221,7 +215,7 @@ func (d DataType) IsShared() bool {
 // NewSchemaValidator 用它反查「每个受控类型都必须有 schema」，漏一份即启动期失败。
 func KnownDataTypes() []DataType {
 	return []DataType{
-		// ---- A 组 12 条（#73，原样保留）----
+
 		DataTypeSecondclassCredit,
 		DataTypeApplyCredit,
 		DataTypeCreditRule,
@@ -235,7 +229,6 @@ func KnownDataTypes() []DataType {
 		DataTypeCreditDetailOfType,
 		DataTypeReportCardPreview,
 
-		// ---- B 组 24 条（#74）----
 		DataTypeActDetail,
 		DataTypeActList,
 		DataTypeActMemberList,
@@ -261,4 +254,99 @@ func KnownDataTypes() []DataType {
 		DataTypeUserSearchList,
 		DataTypeActEvaluateTagDict,
 	}
+}
+
+//go:embed schema/*.json
+var schemaFS embed.FS
+
+// schemaBaseURL 给每个 schema 一个稳定的绝对 URL。schema 间无 $ref，不需真可访问。
+const schemaBaseURL = "https://nongyu.local/secondclass/schema/"
+
+// SchemaValidator 持有全部 dataType 的已编译 schema（编译后只读、可并发复用）。
+type SchemaValidator struct {
+	schemas map[DataType]*jsonschema.Schema
+}
+
+// NewSchemaValidator 读入并编译全部 schema。任何一步失败都返回错误而不是降级。
+func NewSchemaValidator() (*SchemaValidator, error) {
+	files, err := fs.Glob(schemaFS, "schema/*.json")
+	if err != nil {
+		return nil, fmt.Errorf("secondclass: 枚举 schema 文件失败: %w", err)
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("secondclass: 没有找到任何 schema 文件")
+	}
+	sort.Strings(files)
+
+	compiler := jsonschema.NewCompiler()
+	v := &SchemaValidator{schemas: make(map[DataType]*jsonschema.Schema, len(files))}
+
+	for _, f := range files {
+		name := strings.TrimSuffix(filepath.Base(f), ".json")
+		dt, ok := ParseDataType(name)
+		if !ok {
+			return nil, fmt.Errorf("secondclass: schema 文件 %q 不对应任何已知 dataType", f)
+		}
+		raw, err := schemaFS.ReadFile(f)
+		if err != nil {
+			return nil, fmt.Errorf("secondclass: 读取 schema %q 失败: %w", f, err)
+		}
+		doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+		if err != nil {
+			return nil, fmt.Errorf("secondclass: schema %q 不是合法 JSON: %w", f, err)
+		}
+		url := schemaBaseURL + name + ".json"
+		if err := compiler.AddResource(url, doc); err != nil {
+			return nil, fmt.Errorf("secondclass: 注册 schema %q 失败: %w", f, err)
+		}
+		sch, err := compiler.Compile(url)
+		if err != nil {
+			return nil, fmt.Errorf("secondclass: 编译 schema %q 失败: %w", f, err)
+		}
+		v.schemas[dt] = sch
+	}
+
+	missing := make([]string, 0)
+	for _, dt := range KnownDataTypes() {
+		if _, ok := v.schemas[dt]; !ok {
+			missing = append(missing, string(dt))
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("secondclass: 以下 dataType 缺少 schema 文件: %s", strings.Join(missing, ", "))
+	}
+	return v, nil
+}
+
+// Validate 校验一份回传体是否符合该 dataType 的 schema。
+// 错误带具体位置，只进日志与审计，绝不回传终端用户（规格 §3.6 / §8.1）。
+func (v *SchemaValidator) Validate(dt DataType, body []byte) error {
+	if v == nil {
+		return fmt.Errorf("secondclass: schema 校验器为 nil")
+	}
+	sch, ok := v.schemas[dt]
+	if !ok {
+		return fmt.Errorf("secondclass: dataType %q 没有对应的 schema", string(dt))
+	}
+	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("回传体不是合法 JSON: %w", err)
+	}
+	if err := sch.Validate(inst); err != nil {
+		return fmt.Errorf("形状不符合 %s 的 schema: %w", string(dt), err)
+	}
+	return nil
+}
+
+// DataTypes 返回校验器已装载的类型（供自检与测试核对）。
+func (v *SchemaValidator) DataTypes() []DataType {
+	if v == nil {
+		return nil
+	}
+	out := make([]DataType, 0, len(v.schemas))
+	for dt := range v.schemas {
+		out = append(out, dt)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
 }

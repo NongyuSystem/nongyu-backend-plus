@@ -1,9 +1,15 @@
 package jiaowu
 
 import (
-	"strings"
-
+	"bytes"
+	"embed"
+	"fmt"
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"io/fs"
 	"nongyu-backend-plus/internal/school"
+	"path/filepath"
+	"sort"
+	"strings"
 )
 
 // pageRecipe 是某一 dataType 的取数说明。
@@ -20,15 +26,6 @@ type pageRecipe struct {
 	// basePath 是缺入参时仍可用的「骨架路径」（不带 query），供客户端自己拼。
 	basePath string
 }
-
-// 缺入参的说明文案 + 骨架路径，来自契约清单 §1.2：
-//   - classroomInfo：jshi_new.asp?bj=<教室名关键词>
-//   - teacherInfo：  jiaoshishow.asp?title_id1=2&xingming=<教师编号>
-//   - teacherCourse：jiaoshi_new.asp?xm=<GBK 姓名>&shou1=（先搜索拿 bianhao，再查详情页）
-//   - classroomCourse：jshi_new.asp?bj=<教室名>（先搜索拿 bianhao，再查 kbjshi_new.asp）
-//
-// 骨架路径里**故意不带 query**：把用户的输入拼进 URL 必须由客户端做
-// （教师姓名还要 GBK 编码，后端替它编码只会多一个出错点）。
 
 // AccessMode 是这一次取数该用哪种地址形态。
 //
@@ -90,9 +87,7 @@ var pageRecipes = map[DataType]pageRecipe{
 	DataTypeTeachingNotice: {path: "/web/web/web/index.asp", parser: "jiaowu-teaching-notice-v1"},
 	DataTypeCompetition:    {path: "/web/web/web/index.asp", parser: "jiaowu-competition-v1"},
 	DataTypeKaike:          {path: "/xuesheng/gongxuan/gongxuan/kai.asp", parser: "jiaowu-kaike-v1"},
-	// —— 成绩扩展范围（2026-12-08 实测，见 docs/tech/契约-教务成绩七范围实测.md）——
-	// 七个范围同在 /xuesheng/chengji/chengji/ 下，纯 GET、无需 query。
-	// score 与 rank 已分别覆盖「全部成绩」与「有效必修加权排名」，不在此重复。
+
 	DataTypeScoreValidCredit:  {path: "/xuesheng/chengji/chengji/sear_ch_xf.asp", parser: "jiaowu-score-valid-credit-v1"},
 	DataTypeScoreInnovation:   {path: "/xuesheng/chengji/chengji/shsj_cj.asp", parser: "jiaowu-score-innovation-v1"},
 	DataTypeScorePersonal:     {path: "/xuesheng/chengji/chengji/bchengjike.asp", parser: "jiaowu-score-personal-v1"},
@@ -118,16 +113,12 @@ var pageRecipes = map[DataType]pageRecipe{
 		needs:    "教室名（bj）——先查 jshi_new.asp 拿 bianhao，再查 kbjshi_new.asp",
 		basePath: "/web/web/js_kb_cha/jshi_new.asp",
 	},
-	// —— 评教（2026-11-23 实测，见 docs/tech/实测-教务评教接口契约.md）——
-	//
-	// 列表页路径是固定的，直接给完整地址。
+
 	DataTypeEvaluation: {
 		path:   "/xuesheng/pj/pj/index.asp",
 		parser: "jiaowu-evaluation-v1",
 	},
-	// 评教表单页与提交端点都**需要课程编号等入参**（bh/jshi/kc 来自列表页），
-	// 所以只给骨架路径，由客户端把自己的值拼上去。
-	// 提交端点是 pjsave.asp（POST），这里给的是地址，**不发请求、不代提交**。
+
 	DataTypeEvaluationSubmit: {
 		parser:   "jiaowu-evaluation-submit-v1",
 		needs:    "课程编号（bh）、教师姓名（jshi，GBK 编码）、课程名（kc，GBK 编码）——取自评教列表页的『我要评教』链接",
@@ -169,7 +160,7 @@ func recipeOf(dt DataType, mode AccessMode) recipeResult {
 	}
 
 	if spec.path == "" {
-		// 缺入参：给骨架路径，由客户端自己拼 query。
+
 		if spec.basePath != "" {
 			out.BasePath = encodePath(tgt, spec.basePath, mode)
 		}
@@ -184,12 +175,121 @@ func encodePath(tgt school.Target, path string, mode AccessMode) string {
 	if mode == AccessDirect {
 		return tgt.Direct.String() + path
 	}
-	// 编码形态必须「先拼完整直连 URL 再 Encode」：tgt.Vpn 是 Encode(无 path 的 host)
-	// 的结果，Encode 对无 path 的地址会补 "/"，直接接 path 会变成 "...e0//xuesheng/..."。
-	// 与 Service.Address 的拼法保持一致，路径因此仍是明文。
+
 	encoded, err := school.Encode(tgt.Direct.String() + path)
 	if err != nil {
 		return ""
 	}
 	return encoded
+}
+
+//go:embed schema/*.json
+var schemaFS embed.FS
+
+// schemaBaseURL 给每个 schema 一个稳定的绝对 URL。
+//
+// Compile 需要一个可解析的 loc；用裸文件名在部分实现里会被当成相对引用。
+// 这些 schema 互相之间没有 $ref，所以这个 URL 不需要真的可访问。
+const schemaBaseURL = "https://nongyu.local/schema/"
+
+// SchemaValidator 持有全部 dataType 的已编译 schema。
+//
+// 编译后是只读的，可被多 goroutine 并发复用（jsonschema.Schema.Validate 是纯函数）。
+type SchemaValidator struct {
+	schemas map[DataType]*jsonschema.Schema
+}
+
+// NewSchemaValidator 读入并编译全部 schema。
+//
+// 任何一步失败都返回错误而不是降级：schema 是这道闸的全部依据，
+// 缺一份或坏一份就意味着某类脏数据能进缓存，必须在启动期拦住。
+func NewSchemaValidator() (*SchemaValidator, error) {
+	files, err := fs.Glob(schemaFS, "schema/*.json")
+	if err != nil {
+		return nil, fmt.Errorf("jiaowu: 枚举 schema 文件失败: %w", err)
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("jiaowu: 没有找到任何 schema 文件")
+	}
+	sort.Strings(files)
+
+	compiler := jsonschema.NewCompiler()
+	v := &SchemaValidator{schemas: make(map[DataType]*jsonschema.Schema, len(files))}
+
+	for _, f := range files {
+		name := strings.TrimSuffix(filepath.Base(f), ".json")
+		dt, ok := ParseDataType(name)
+		if !ok {
+			return nil, fmt.Errorf("jiaowu: schema 文件 %q 不对应任何已知 dataType", f)
+		}
+
+		raw, err := schemaFS.ReadFile(f)
+		if err != nil {
+			return nil, fmt.Errorf("jiaowu: 读取 schema %q 失败: %w", f, err)
+		}
+		doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+		if err != nil {
+			return nil, fmt.Errorf("jiaowu: schema %q 不是合法 JSON: %w", f, err)
+		}
+
+		url := schemaBaseURL + name + ".json"
+		if err := compiler.AddResource(url, doc); err != nil {
+			return nil, fmt.Errorf("jiaowu: 注册 schema %q 失败: %w", f, err)
+		}
+		sch, err := compiler.Compile(url)
+		if err != nil {
+			return nil, fmt.Errorf("jiaowu: 编译 schema %q 失败: %w", f, err)
+		}
+		v.schemas[dt] = sch
+	}
+
+	missing := make([]string, 0)
+	for _, dt := range KnownDataTypes() {
+		if _, ok := v.schemas[dt]; ok {
+			continue
+		}
+		if IsCachedDataType(dt) {
+			missing = append(missing, string(dt))
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("jiaowu: 以下 dataType 缺少 schema 文件: %s", strings.Join(missing, ", "))
+	}
+	return v, nil
+}
+
+// Validate 校验一份回传体是否符合该 dataType 的 schema。
+//
+// 返回的错误会带上具体是哪个位置不符合（jsonschema 的定位信息），
+// **只进日志与审计**，绝不回传给终端用户——那属于内部实现细节（#39 Q4 的口径）。
+func (v *SchemaValidator) Validate(dt DataType, body []byte) error {
+	if v == nil {
+		return fmt.Errorf("jiaowu: schema 校验器为 nil")
+	}
+	sch, ok := v.schemas[dt]
+	if !ok {
+		return fmt.Errorf("jiaowu: dataType %q 没有对应的 schema", string(dt))
+	}
+
+	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("回传体不是合法 JSON: %w", err)
+	}
+	if err := sch.Validate(inst); err != nil {
+		return fmt.Errorf("形状不符合 %s 的 schema: %w", string(dt), err)
+	}
+	return nil
+}
+
+// DataTypes 返回校验器已装载的类型（供自检与测试核对）。
+func (v *SchemaValidator) DataTypes() []DataType {
+	if v == nil {
+		return nil
+	}
+	out := make([]DataType, 0, len(v.schemas))
+	for dt := range v.schemas {
+		out = append(out, dt)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
 }

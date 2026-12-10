@@ -35,19 +35,8 @@ import (
 	skinstore "nongyu-backend-plus/internal/skin/store"
 )
 
-// 本文件是「存储实现选择」的唯一决策点。
-//
-// 为什么要有它：五个域各有内存与 PG 两套仓储，若在 app.New 里逐处写
-// `if pgPool != nil { ... } else { ... }`，切换条件会散落五处，
-// 极易出现「一个域切了、另一个忘了」。集中成工厂后，
-// 「配了 DATABASE_URL 就全切 PG」是一条可验证的不变式。
-//
-// 一条硬约束：**PG 与内存是二选一，不允许混用**。
-// 混用会产生极难排查的现象——帖子落了库、留言留在内存，重启后
-// 「帖子还在但回复没了」。所以这里按 storeMode 一次决定全部五个域。
-//
-// 各域的仓储实现已搬到 `<域>/store/` 子包（2026-11 结构整改）。
-// 它们都叫 store，故此处按域名起别名——这也是「域内固定分层」的直观体现。
+// 本文件是「存储实现选择」的唯一决策点：按 DATABASE_URL 一次性决定所有业务域
+// 走内存还是 Postgres（二选一，不允许混用，否则部分域持久化、部分域重启即丢）。
 
 // storeMode 是运行期的存储模式。
 type storeMode string
@@ -59,10 +48,7 @@ const (
 	storeModePostgres storeMode = "postgres"
 )
 
-// repoBundle 汇总五个域的仓储实例。
-//
-// 用结构体而不是五个独立返回值：装配层要一次性拿全，
-// 且将来新增域时只需在这里加一个字段，调用方签名不变。
+// repoBundle 汇总所有业务域的仓储实例。
 type repoBundle struct {
 	Announcements announcement.Repo
 	Posts         post.Repo
@@ -90,11 +76,7 @@ type repoBundle struct {
 	Mode storeMode
 }
 
-// newRepoBundle 按配置构造五个域的仓储。
-//
-// pool 为 nil 表示未配 DATABASE_URL，五个域全部走内存实现。
-// 只要 pool 非 nil 就全部走 PG——不允许单个域降级，
-// 理由见文件头「不允许混用」。
+// newRepoBundle 按配置构造全部业务域的仓储；pool 为 nil 时全走内存，非 nil 时全走 PG。
 func newRepoBundle(pool *pgxpool.Pool, now func() time.Time) (repoBundle, error) {
 	if pool == nil {
 		return repoBundle{

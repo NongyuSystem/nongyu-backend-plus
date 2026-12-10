@@ -1,29 +1,15 @@
 package secondclass
 
-// i川农（PU）平台的 x-access-token 托管。
-//
-// 为什么需要它：二课平台 jk.sicau.edu.cn 的接口要 `x-access-token` 头，
-// 而这个 token 只能由客户端在 i川农 WebView 里登录后拿到。托管到后端后，
-// 后端可以代客户端取二课数据，客户端本地不落 token。
-//
-// ⚠️ 这**改变了本包的原始定位**：包注释原本写着「二课后端零出站、零凭据，
-// x-access-token 由客户端持有，后端从不接收」。托管的理由与 WebVPN 票完全一致
-// （客户端拿不到跨域 cookie，只能交给后端代跑），因此这里的做法刻意与
-// jiaowu 域的 webvpn.go 同构：
-//
-//   - token 只进不出：POST 存入（加密），GET 只回 present/expiresAt；
-//   - 身份只来自认证中间件，请求体绝不接受 userID；
-//   - 审计只记结果，绝不记 token 值。
-
 import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
-	"time"
-
+	"github.com/gin-gonic/gin"
+	"net/http"
 	"nongyu-backend-plus/internal/platform"
 	"nongyu-backend-plus/internal/school"
+	"strings"
+	"time"
 )
 
 const (
@@ -65,7 +51,7 @@ func LooksLikePUToken(tok string) bool {
 		return false
 	}
 	for _, r := range tok {
-		// 可见 ASCII：拒绝空白与控制字符（防止头部注入）。
+
 		if r < 0x21 || r > 0x7e {
 			return false
 		}
@@ -92,7 +78,7 @@ func (s *Service) SubmitPUToken(ctx context.Context, userID, token string) (time
 	if err := s.puTokens.Put(ctx, userID, token, expiresAt); err != nil {
 		return time.Time{}, fmt.Errorf("secondclass: 保管 PU token 失败：%w", err)
 	}
-	// 审计只记结果，绝不记 token 值。
+
 	s.auditPUToken(ctx, userID, "stored")
 	return expiresAt, nil
 }
@@ -112,8 +98,7 @@ func (s *Service) PUTokenStatusOf(ctx context.Context, userID string) PUTokenSta
 	if err != nil {
 		return PUTokenStatus{}
 	}
-	// 已过期：视为不存在（但不清除，让调用方能区分「从没交过」与「过期了」？
-	// 不——客户端只关心「现在能不能用」，过期即不可用，按不存在处理更实用）。
+
 	if !exp.IsZero() && s.clock.Now().After(exp) {
 		return PUTokenStatus{Present: false}
 	}
@@ -172,17 +157,17 @@ func (s *Service) InjectPUToken(ctx context.Context, userID string, r Recipe) (R
 		return r, false
 	}
 	out := r
-	// 拷贝切片，避免 append 改到底层数组（recipes 是包级共享变量）。
+
 	base := make([]RecipeHeader, 0, len(r.Headers)+1)
 	for _, h := range r.Headers {
 		if h.Name == PUAuthHeaderName {
-			continue // 已有同名的静态头就先摘掉，避免重复
+			continue
 		}
 		base = append(base, h)
 	}
 	out.Headers = append(base, RecipeHeader{Name: PUAuthHeaderName, Value: tok})
 	if out.Auth.Name == PUAuthHeaderName {
-		// 凭据由后端提供，from 相应改成 server，让客户端知道不用自己带。
+
 		out.Auth.From = "server"
 	}
 	return out, true
@@ -194,4 +179,100 @@ func (s *Service) InjectPUToken(ctx context.Context, userID string, r Recipe) (R
 // （jiaowu/auth/webvpn 三个 host），二课是零出站域，不该混进去。
 func (s *Service) auditPUToken(ctx context.Context, userID, result string) {
 	s.audit(ctx, userID, "secondclass_pu_token", result, "secondclass")
+}
+
+// RegisterPUToken 挂载 PU token 托管路由。
+//
+// 与 Register（缓存）分开：托管需要额外注入 token 存储，
+// 没配存储时不该注册这组路由（否则客户端拿到 503 而不是 404，
+// 会误以为「功能坏了」而不是「这个部署没启用」）。
+func RegisterPUToken(r gin.IRouter, svc *Service) {
+	r.POST("/school/secondclass-session", submitPUTokenHandler(svc))
+	r.GET("/school/secondclass-session", statusPUTokenHandler(svc))
+	r.DELETE("/school/secondclass-session", clearPUTokenHandler(svc))
+}
+
+// putokenSubmitRequest 是提交 token 的请求体。
+//
+// 只收 token 一个字段：身份永远来自认证中间件（requireUserID），
+// 绝不接受请求体里的 userID——否则任何人都能给别人的账户写 token。
+type putokenSubmitRequest struct {
+	Token string `json:"token"`
+}
+
+func submitPUTokenHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID, ok := requireUserID(c)
+		if !ok {
+			return
+		}
+		var in putokenSubmitRequest
+		if err := c.ShouldBindJSON(&in); err != nil {
+			c.JSON(http.StatusBadRequest, errorResponse{
+				Code: "bad_request", Message: "请求体非法",
+			})
+			return
+		}
+		exp, err := svc.SubmitPUToken(c.Request.Context(), userID, in.Token)
+		if err != nil {
+			writePUTokenError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"present":   true,
+			"expiresAt": exp.UTC().Format("2006-01-02T15:04:05Z07:00"),
+		})
+	}
+}
+
+func statusPUTokenHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID, ok := requireUserID(c)
+		if !ok {
+			return
+		}
+		st := svc.PUTokenStatusOf(c.Request.Context(), userID)
+		resp := gin.H{"present": st.Present}
+		if st.Present {
+			resp["expiresAt"] = st.ExpiresAt.UTC().Format("2006-01-02T15:04:05Z07:00")
+		}
+		c.JSON(http.StatusOK, resp)
+	}
+}
+
+func clearPUTokenHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID, ok := requireUserID(c)
+		if !ok {
+			return
+		}
+		if err := svc.ClearPUToken(c.Request.Context(), userID); err != nil {
+			writePUTokenError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"cleared": true})
+	}
+}
+
+// writePUTokenError 把托管相关错误映射成客户端可行动的响应。
+func writePUTokenError(c *gin.Context, err error) {
+	if errors.Is(err, ErrPUTokenStoreUnavailable) {
+
+		c.JSON(http.StatusServiceUnavailable, errorResponse{
+			Code: "cache_unavailable", Message: "PU token 托管未启用",
+		})
+		return
+	}
+	// 会话失效单独给 401，客户端据此重新登录。
+	var se *school.Error
+	if errors.As(err, &se) && se.Code == school.CodeSessionExpired {
+		c.JSON(http.StatusUnauthorized, errorResponse{
+			Code: "unauthorized", Message: "缺少已认证身份",
+		})
+		return
+	}
+
+	c.JSON(http.StatusBadRequest, errorResponse{
+		Code: "bad_request", Message: err.Error(),
+	})
 }

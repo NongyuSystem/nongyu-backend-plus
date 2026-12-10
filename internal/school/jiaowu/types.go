@@ -1,13 +1,197 @@
-// Package jiaowu 的缓存数据类型清单。
-//
-// 这里集中定义「回传数据的 15 个名字」与其 TTL，是整个缓存子域的唯一事实源：
-// 路由白名单、schema 校验、TTL 取值、审计 Target 全部从这里读，避免四处散写。
-//
-// 名字取自 #41 的逐类清单（count 对账后的 15 个），不是票面早期写的 14 个：
-// kaike 是第 15 个；notice 与 teachingNotice 同源但 result 形状相同，各自独立。
 package jiaowu
 
-import "time"
+import (
+	"context"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"nongyu-backend-plus/internal/platform"
+	"nongyu-backend-plus/internal/school"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// mapOutboundError 把 platform 实现层产出的哨兵错误翻译成 school 统一错误码。
+// 非哨兵错误原样返回（交由上层按内部错误处理）。
+func mapOutboundError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, platform.ErrTargetDenied):
+		return &school.Error{Code: school.CodeTargetDenied}
+	case errors.Is(err, platform.ErrBlockedRedirect):
+		return &school.Error{Code: school.CodeBlockedRedirect}
+	case errors.Is(err, platform.ErrSessionExpired):
+		return &school.Error{Code: school.CodeSessionExpired}
+	default:
+		return err
+	}
+}
+
+const (
+	maxLoginCodeLen = 32
+	maxLoginUUIDLen = 128
+)
+
+// ValidateLoginRequest 校验 POST /school/login 的请求体。
+func ValidateLoginRequest(in loginRequest) error {
+	code := strings.TrimSpace(in.Code)
+	if code == "" {
+		return fmt.Errorf("缺少验证码 code")
+	}
+	if len(code) > maxLoginCodeLen {
+		return fmt.Errorf("code 超过 %d 字符", maxLoginCodeLen)
+	}
+	uuid := strings.TrimSpace(in.UUID)
+	if uuid == "" {
+		return fmt.Errorf("缺少验证码标识 uuid")
+	}
+	if len(uuid) > maxLoginUUIDLen {
+		return fmt.Errorf("uuid 超过 %d 字符", maxLoginUUIDLen)
+	}
+	return nil
+}
+
+// IssuedCookie 是客户端打直连教务地址时要带的一枚会话 cookie。
+//
+// 值只出现在给已认证本人的响应里。调用方不得把它写入日志或审计。
+type IssuedCookie struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// SessionIssuer 用已保管的 go-admin-tgt 建立教务会话，返回会话 cookie。
+//
+// 不抓业务页。错误文本可能含凭据前缀，调用方不得把 err.Error() 写入日志或响应。
+type SessionIssuer interface {
+	IssueSession(ctx context.Context, userID string) ([]IssuedCookie, error)
+}
+
+// TGTRefresher 让 jiaowu 子域能把续期委托给持有整套凭据的实现，而不必自己拼请求。
+type TGTRefresher interface {
+	RefreshTGT(ctx context.Context, userID string) (string, error)
+}
+
+// JiaowuSTIssuer 用已保管的 go-admin-tgt 换出教务 service ticket。
+//
+// 经 WebVPN 编码域取需登录页时，需要先拿 st 回投编码后的 caslogin.asp
+// 三跳，在网关服务端建立教务登录态（客户端零 cookie，见 FetchViaWebVPN）。
+// tgt 由 POST /identity/login 保管，必然存在；取不到即真实故障。
+//
+// 错误文本可能带凭据前缀，调用方不得写入日志或 HTTP 响应。
+type JiaowuSTIssuer interface {
+	IssueJiaowuST(ctx context.Context, userID string) (string, error)
+}
+
+// FetchAccountSTIssuer 用「取数账号」的整套 auth 域 cookie 换出教务 st。
+// 与 JiaowuSTIssuer 的区别：不按用户保管、不读写 TGTManager，凭据来自池。
+// 错误文本可能带凭据前缀，调用方不得写入日志或 HTTP 响应。
+type FetchAccountSTIssuer interface {
+	IssueSTWithCredential(ctx context.Context, cookieHeader string) (string, error)
+}
+
+const semesterSpreadDays = 7 // 偏移范围 0..7 天
+
+// stableDataTypes 是「一学期内不变」的数据类型集合（选项1 的 6 类）。
+// 其它类型（exam/notice/...）仍走 dataTypeSpec 里的 TTL 新鲜度窗口。
+var stableDataTypes = map[DataType]bool{
+	DataTypeCourse:   true,
+	DataTypeScore:    true,
+	DataTypeProgress: true,
+	DataTypeRank:     true,
+	DataTypePlan:     true,
+	DataTypePersonal: true,
+}
+
+// IsStableDataType 判断是否为「学期末失效」的稳定类。
+func IsStableDataType(dt DataType) bool { return stableDataTypes[dt] }
+
+// semesterEnds 是解析后的学期末切换日（月-日），按一年中的顺序不重要——
+// 计算时取「在基准时间之后、最近的那一个」。
+type semesterEnd struct {
+	month time.Month
+	day   int
+}
+
+// parseSemesterEndDates 解析 "07-10,01-10" 形式。空串用默认值。
+// 非法项直接忽略；全部非法时回落到默认值（宁可用默认，也不要让缓存永不失效）。
+func parseSemesterEndDates(raw string) []semesterEnd {
+	if strings.TrimSpace(raw) == "" {
+		raw = "07-10,01-10"
+	}
+	var out []semesterEnd
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		segs := strings.Split(part, "-")
+		if len(segs) != 2 {
+			continue
+		}
+		m, err1 := strconv.Atoi(segs[0])
+		d, err2 := strconv.Atoi(segs[1])
+		if err1 != nil || err2 != nil || m < 1 || m > 12 || d < 1 || d > 31 {
+			continue
+		}
+		out = append(out, semesterEnd{month: time.Month(m), day: d})
+	}
+	if len(out) == 0 {
+		out = []semesterEnd{{month: 7, day: 10}, {month: 1, day: 10}}
+	}
+	return out
+}
+
+// userOffsetDays 用 userID 哈希算出 0..7 天的固定偏移。
+// 同一用户总是同一偏移（无状态、可预测、不随重启变化），不同用户摊开分布。
+func userOffsetDays(userID string) int {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(userID))
+	return int(h.Sum32() % (semesterSpreadDays + 1))
+}
+
+// nextSemesterEnd 返回 strictlyAfter 之后（含当天的 00:00 之后）最近的一个学期末时刻。
+// 年份按 t 的时区构造，比较用 time.Time。
+func nextSemesterEnd(t time.Time, ends []semesterEnd) time.Time {
+	loc := t.Location()
+	year := t.Year()
+	var best time.Time
+	for _, e := range ends {
+		candidate := time.Date(year, e.month, e.day, 0, 0, 0, 0, loc)
+
+		if !candidate.After(t) {
+			candidate = time.Date(year+1, e.month, e.day, 0, 0, 0, 0, loc)
+		}
+		if best.IsZero() || candidate.Before(best) {
+			best = candidate
+		}
+	}
+	return best
+}
+
+// stableCacheExpired 判断稳定类缓存是否到了「学期末 + 用户偏移」失效点。
+//
+// 逻辑：以 FetchedAt 为基准找到它写入后遇到的第一个学期末，再加 userID 偏移天数；
+// 当前时间 now 越过这个点即判过期（触发 cache_miss）。
+//
+// 为什么以 FetchedAt 而不是 now 找学期末：一份缓存属于它写入的那个学期，
+// 应当在「那个学期的期末」失效；用 now 会在跨学期后永远指向下一个期末、永不失效。
+func stableCacheExpired(now, fetchedAt time.Time, userID string, ends []semesterEnd) bool {
+	if len(ends) == 0 {
+		return false
+	}
+	if fetchedAt.After(now) {
+		fetchedAt = now
+	}
+	endTime := nextSemesterEndStrictlyAfter(fetchedAt, ends)
+	expireAt := endTime.Add(time.Duration(userOffsetDays(userID)) * 24 * time.Hour)
+	return !now.Before(expireAt)
+}
+
+// nextSemesterEndStrictlyAfter 与 nextSemesterEnd 相同语义，单独命名强调
+// 「找 fetchedAt 之后的第一个学期末」。fetchedAt 正好等于某学期末 00:00 时取下一个。
+func nextSemesterEndStrictlyAfter(t time.Time, ends []semesterEnd) time.Time {
+	return nextSemesterEnd(t, ends)
+}
 
 // DataType 是教务回传数据的类型标识。
 //
@@ -105,15 +289,13 @@ var dataTypeSpecs = map[DataType]dataTypeSpec{
 	DataTypeTeacherCourse:   {ttl: ttlStable, shape: shapeWrapper},
 	DataTypeClassroomCourse: {ttl: ttlStable, shape: shapeWrapper},
 	DataTypeKaike:           {ttl: ttlStable, shape: shapeWrapper},
-	// 成绩扩展范围：与 score 同为学期级稳定数据，形状按各页实际（课程表是数组、
-	// 排名是单对象、成绩单是两栏记录数组）。
+
 	DataTypeScoreValidCredit:  {ttl: ttlStable, shape: shapeArray},
 	DataTypeScoreInnovation:   {ttl: ttlStable, shape: shapeArray},
 	DataTypeScorePersonal:     {ttl: ttlStable, shape: shapeObject},
 	DataTypeRankAll:           {ttl: ttlStable, shape: shapeObject},
 	DataTypeRankFirstRequired: {ttl: ttlStable, shape: shapeObject},
-	// 评教：不缓存（ttlNone）。shape 记 object 是因为它下发的不是业务数据，
-	// 而是「地址 + 解析器 + 缺入参说明」这种取数说明。
+
 	DataTypeEvaluation:       {ttl: ttlNone, shape: shapeObject},
 	DataTypeEvaluationSubmit: {ttl: ttlNone, shape: shapeObject},
 }
@@ -135,7 +317,7 @@ func (d DataType) TTL() time.Duration {
 	if spec, ok := dataTypeSpecs[d]; ok {
 		return spec.ttl
 	}
-	// 未知类型不进入缓存路径（ParseDataType 已经拦过）；这里给保守默认值兜底。
+
 	return ttlStable
 }
 
@@ -173,10 +355,10 @@ func KnownDataTypes() []DataType {
 		DataTypePlan, DataTypePersonal, DataTypeNotice, DataTypeTeachingNotice,
 		DataTypeCompetition, DataTypeClassroomInfo, DataTypeTeacherInfo,
 		DataTypeTeacherCourse, DataTypeClassroomCourse, DataTypeKaike,
-		// 成绩扩展范围（2026-12-08 实测抓取）
+
 		DataTypeScoreValidCredit, DataTypeScoreInnovation, DataTypeScorePersonal,
 		DataTypeRankAll, DataTypeRankFirstRequired,
-		// 评教（2026-11-23）
+
 		DataTypeEvaluation, DataTypeEvaluationSubmit,
 	}
 
@@ -188,8 +370,7 @@ func KnownDataTypes() []DataType {
 			all = append(all, d)
 		}
 	}
-	// 兜底：specs 里有但清单漏掉的，追加在末尾。
-	// 新增 dataType 只会「顺序不佳」，不会「路由不认」。
+
 	for d := range dataTypeSpecs {
 		if !seen[d] {
 			all = append(all, d)
