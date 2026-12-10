@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"nongyu-backend-plus/internal/app/notify"
+	"nongyu-backend-plus/internal/app/purger"
 	"nongyu-backend-plus/internal/config"
 	"nongyu-backend-plus/internal/content/announcement"
 	"nongyu-backend-plus/internal/content/chat"
@@ -122,7 +123,7 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		// 是两件互不相干的事，共用一个 ctx 会让关停顺序变得难以推理。
 		purgeCtx, cancelPurge := context.WithCancel(context.Background())
 		d.cancelPersistPurge = cancelPurge
-		d.persistPurgeDone = runPersistPurge(purgeCtx, p, logger)
+		d.persistPurgeDone = purger.Run(purgeCtx, time.Hour, 1000, 20, logger, p.PurgeExpired)
 	}
 	// 稳定类（课表/成绩等）缓存到学期末才失效；日期由管理员配置，按用户哈希偏移防雪崩。
 	jiaowuSvc.BindSemesterEndDates(cfg.SemesterEndDates)
@@ -505,7 +506,7 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		Repo:  repos.Announcements,
 		Clock: clock,
 	})
-	announcement.RegisterPublic(engine, announcementSvc, announcementViewerOf)
+	announcement.RegisterPublic(engine, announcementSvc, newAnnouncementViewerOf(id.profileResolver))
 
 	// 对象存储：配了 MINIO_ENDPOINT 就用真实 MinIO，否则回落内存实现（见 buildObjectStore）。
 	objectStore, objectStoreKind, err := buildObjectStore(cfg, logger)

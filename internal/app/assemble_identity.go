@@ -18,6 +18,7 @@ import (
 	identitystore "nongyu-backend-plus/internal/identity/store"
 	"time"
 
+	"nongyu-backend-plus/internal/app/profilecache"
 	"nongyu-backend-plus/internal/config"
 	identitylogin "nongyu-backend-plus/internal/identity/login"
 	identitysession "nongyu-backend-plus/internal/identity/session"
@@ -37,7 +38,8 @@ type identityDeps struct {
 	tgtMgr       *schoolauth.TGTManager
 	// jwSrc 是教务换票源：身份域用它换 tgt / 登出清凭据，
 	// 教务域用它做续期与网关票。为 nil 表示教务链路不可用。
-	jwSrc *schoolauth.JiaowuSource
+	jwSrc           *schoolauth.JiaowuSource
+	profileResolver profilecache.Resolver
 }
 
 // buildIdentityDeps 装配身份域。
@@ -165,7 +167,7 @@ func buildIdentityDeps(cfg config.Config, infra infraDeps, httpStack *httpStack,
 
 	// 公告的读者画像解析器：userID → 学号 → 学院/年级。
 	// 没有它，「按学院/年级定向」的公告对所有人不可见（fail-closed）。
-	installProfileResolver(newProfileResolver(st, d.userSvc))
+	d.profileResolver = profilecache.New(st, d.userSvc)
 
 	// 会话 Redis 副本：可用则加速鉴权读，不可用不影响正确性（回落 PG）。
 	if cfg.RedisAddr != "" {
