@@ -25,8 +25,22 @@ import (
 
 // feedPostAdapter 把帖子事件同步进内容流。
 type feedPostAdapter struct {
-	svc    *feed.Service
+	svc *feed.Service
+	// names 用于把作者 ID 解析成姓名。
+	//
+	// 帖子域只存 AuthorID、不查用户表（域之间不互相 import），
+	// 所以姓名必须在编排层补。
+	names  AuthorNameProvider
 	logger *slog.Logger
+}
+
+// AuthorNameProvider 把用户 ID 解析成展示名。
+//
+// 定义成接口而不是直接用 pgPool：单测能塞假实现，
+// 也避免适配器依赖具体的存储类型。
+type AuthorNameProvider interface {
+	// NameOf 返回用户展示名；查不到时返回空串与 nil（不视为错误）。
+	NameOf(ctx context.Context, userID int64) (string, error)
 }
 
 // 编译期断言：适配器必须满足帖子域的钩子接口。
@@ -34,11 +48,23 @@ var _ post.FeedHook = feedPostAdapter{}
 
 // PostCreated 在帖子创建成功后把条目推进流。
 func (a feedPostAdapter) PostCreated(ctx context.Context, ev post.FeedEvent) {
+	// 补作者名。查失败不阻断进流——姓名是展示细节，
+	// 丢一个姓名远好过丢一条流内容。
+	authorName := ev.AuthorName
+	if authorName == "" && a.names != nil && ev.AuthorID > 0 {
+		if name, err := a.names.NameOf(ctx, ev.AuthorID); err == nil {
+			authorName = name
+		} else if a.logger != nil {
+			a.logger.Warn("解析帖子作者名失败（不影响进流）",
+				"err", err.Error(), "authorID", ev.AuthorID, "postID", ev.ID)
+		}
+	}
+
 	if err := a.svc.SyncPost(ctx, feed.PostEvent{
 		ID:          ev.ID,
 		Title:       ev.Title,
 		Body:        ev.Body,
-		AuthorName:  ev.AuthorName,
+		AuthorName:  authorName,
 		PublishedAt: ev.PublishedAt,
 	}); err != nil {
 		if a.logger != nil {

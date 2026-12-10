@@ -503,7 +503,13 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	// 用适配器而不是让域直接依赖 feed：业务域只声明「发生了什么」，
 	// 翻译成语义字段（标题/摘要/时间）是编排层的活。
 	if feedSvc != nil {
-		postSvc.SetFeedHook(feedPostAdapter{svc: feedSvc, logger: logger})
+		postSvc.SetFeedHook(feedPostAdapter{
+			svc: feedSvc,
+			// 作者名从 user_profiles 补：帖子域只存 AuthorID。
+			// 无 PG 时用 nil（进流时 authorName 为空，不影响其它功能）。
+			names:  authorNamesOf(pgPool),
+			logger: logger,
+		})
 		announcementSvc.SetFeedHook(feedAnnouncementAdapter{svc: feedSvc, logger: logger})
 		logger.Info("内容流写侧已接上：帖子发布/删除 + 公告发布/撤回")
 	}

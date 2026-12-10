@@ -52,7 +52,10 @@ func (s *Service) SetNotifyHook(h NotifyHook) { s.notify = h }
 // （流需要标题/正文/发布时间，通知需要动作与靶子），
 // 强行合并会让两个消费方都被迫读自己不关心的字段。
 type FeedEvent struct {
-	ID          int64
+	ID int64
+	// AuthorID 是作者的用户 ID。帖子域只存 ID 不查用户表，
+	// 姓名由装配层按此 ID 解析（域之间不互相 import）。
+	AuthorID    int64
 	Title       string
 	Body        string
 	AuthorName  string

@@ -21,9 +21,45 @@ import (
 	"nongyu-backend-plus/internal/content/feed"
 )
 
+// authorNamesOf 构造作者名解析器；无 PG 时返回 nil（适配器会自动跳过）。
+func authorNamesOf(pool *pgxpool.Pool) AuthorNameProvider {
+	if pool == nil {
+		return nil
+	}
+	return &pgAuthorNameProvider{pool: pool}
+}
+
 // pgProfileProvider 从 user_profiles 读学院与专业。
 type pgProfileProvider struct {
 	pool *pgxpool.Pool
+}
+
+// pgAuthorNameProvider 从 user_profiles 读展示名。
+//
+// 与 pgProfileProvider 查同一张表但用途不同，所以是两个类型：
+// 合并会让「画像」与「作者名」这两个不相干的能力耦合在一起。
+type pgAuthorNameProvider struct {
+	pool *pgxpool.Pool
+}
+
+// 编译期断言。
+var _ AuthorNameProvider = (*pgAuthorNameProvider)(nil)
+
+// NameOf 返回用户展示名；查不到返回空串与 nil。
+//
+// 查不到**不是错误**：用户可能还没同步过资料。
+// 姓名缺失只影响展示，不该让进流失败。
+func (p *pgAuthorNameProvider) NameOf(ctx context.Context, userID int64) (string, error) {
+	const q = `SELECT name FROM user_profiles WHERE user_id = $1`
+	var name string
+	err := p.pool.QueryRow(ctx, q, userID).Scan(&name)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
+		return "", fmt.Errorf("feed: 读作者名失败：%w", err)
+	}
+	return name, nil
 }
 
 // 编译期断言。

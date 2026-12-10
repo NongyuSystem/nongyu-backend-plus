@@ -258,9 +258,10 @@ func (s *Service) Create(ctx context.Context, authorID int64, in CreateInput) (*
 	s.fireFeed(func(h FeedHook) {
 		h.PostCreated(ctx, FeedEvent{
 			ID:          p.ID,
+			AuthorID:    p.AuthorID,
 			Title:       p.Title,
 			Body:        p.Body,
-			AuthorName:  "", // 作者名由装配层补（帖子域不查用户表）
+			AuthorName:  "", // 作者名由装配层按 AuthorID 解析（本域不查用户表）
 			PublishedAt: p.PublishedAt,
 		})
 	})
