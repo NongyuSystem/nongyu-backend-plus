@@ -467,18 +467,6 @@ func (s *Service) audit(ctx context.Context, userID, action, result, target stri
 	})
 }
 
-// platformEnvelopeFailed 判定统一认证平台的失败信封（code=500 / status=error）。
-func platformEnvelopeFailed(raw []byte) bool {
-	var env struct {
-		Code   int    `json:"code"`
-		Status string `json:"status"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return false
-	}
-	return env.Code == 500 || env.Status == "error"
-}
-
 // accelEnvelopeOK 判定免密换票是否真的成立：必须 code=200 且 data.st 非空。
 // 一个 200 的登录页 HTML / 空 data / 失败信封 / 非 200 都不算（N3 收紧）。
 func accelEnvelopeOK(raw []byte) bool {

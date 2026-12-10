@@ -451,13 +451,6 @@ func encodeCursor(c PageCursor) string {
 	return pagination.Encode(pagination.Cursor{Time: c.PublishedAt, ID: c.ID, Flag: c.Pinned})
 }
 
-func boolDigit(b bool) string {
-	if b {
-		return "1"
-	}
-	return "0"
-}
-
 func decodeCursor(raw string) (PageCursor, error) {
 	c, ok := pagination.Decode(raw)
 	if !ok {

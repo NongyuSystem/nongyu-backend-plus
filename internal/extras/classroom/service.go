@@ -500,16 +500,6 @@ func (s *Service) findBuilding(ctx context.Context, id int64) (*Building, error)
 	return s.repo.FindBuildingByID(ctx, id)
 }
 
-func (s *Service) ensureBuilding(ctx context.Context, id int64) error {
-	if id <= 0 {
-		return apperr.Errorf(apperr.CodeValidationFailed, "楼栋 id 非法")
-	}
-	if _, err := s.repo.FindBuildingByID(ctx, id); err != nil {
-		return err
-	}
-	return nil
-}
-
 // ---------- 工具 ----------
 
 // isNotFound 判断是否是「找不到」类错误。

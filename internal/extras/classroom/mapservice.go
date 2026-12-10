@@ -12,7 +12,6 @@ import (
 	_ "image/png"  // 同上
 	"io"
 	"sort"
-	"strings"
 
 	"nongyu-backend-plus/internal/apperr"
 	"nongyu-backend-plus/internal/platform"
@@ -326,14 +325,6 @@ func SortedCampuses() []Campus {
 	out := AllCampuses()
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out
-}
-
-// normalizeCampusInput 把输入去空白并转小写。
-//
-// 只做**去空白与大小写**，不做语义猜测（不把「雅安」映射成 yaan）：
-// 校区标识一旦开始容忍别名，就会有人传「雅安市」，最终无法收敛成封闭集合。
-func normalizeCampusInput(raw string) string {
-	return strings.ToLower(strings.TrimSpace(raw))
 }
 
 // sha256Hex 返回 body 的 sha256 十六进制小写串。

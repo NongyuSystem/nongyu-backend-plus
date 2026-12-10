@@ -1,11 +1,9 @@
 package post
 
 import (
-	"errors"
 	"io"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -577,17 +575,6 @@ func decodeCursor(raw string) (PageCursor, error) {
 		return PageCursor{}, apperr.Errorf(apperr.CodeInvalidCursor, "游标无法解析")
 	}
 	return PageCursor{PublishedAt: c.Time, ID: c.ID}, nil
-}
-
-// isMaxBytesErr 判断是否是 MaxBytesReader 触发的「请求体过大」。
-var errHTTPMaxBytes = &http.MaxBytesError{}
-
-func isMaxBytesErr(err error) bool {
-	if errors.Is(err, errHTTPMaxBytes) {
-		return true
-	}
-	// gin 会把 FormFile 的错误包一层，这里再做一次宽松匹配。
-	return strings.Contains(err.Error(), "request body too large")
 }
 
 // 编译期确认：io 与 errors 都被用到（避免 import 冗余告警）。

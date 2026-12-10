@@ -267,19 +267,3 @@ func WithinEditWindow(publishedAt, now time.Time) bool {
 	}
 	return now.Sub(publishedAt) < EditWindow
 }
-
-// ---------- 上传路径用的薄封装 ----------
-
-// errValidation 是「入参不合法」的薄封装，少写一层 apperr 前缀。
-func errValidation(format string, args ...any) error {
-	return apperr.Errorf(apperr.CodeValidationFailed, format, args...)
-}
-
-// errUnsupportedMedia 构造「格式不在白名单」的错误，带上嗅探出的真实类型。
-//
-// 带上真实类型是有意的：客户端说传了 png、实际是 zip 时，
-// 把 "application/zip" 回给调用方能直接定位问题。
-func errUnsupportedMedia(actual string) error {
-	return apperr.Errorf(apperr.CodeUnsupportedMedia,
-		"只支持 jpg/png/webp/gif，实际是 %s", actual)
-}

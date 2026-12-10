@@ -322,9 +322,3 @@ func decodeCursor(raw string) (PageCursor, error) {
 	}
 	return PageCursor{CreatedAt: c.Time, ID: c.ID}, nil
 }
-
-// errorResponse 是错误信封，字段名 camelCase。
-type errorResponse struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}

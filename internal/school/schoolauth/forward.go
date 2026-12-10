@@ -49,15 +49,7 @@ var SiteProfiles = cas.SiteProfiles
 
 // ── CAS 换票（来自 cas 包）────────────────────────────────────────
 
-type (
-	CASUser   = cas.User
-	CASResult = cas.Result
-)
-
-// ExchangeCAS 用 go-admin-tgt 为指定 appid 换票。
-func ExchangeCAS(ctx context.Context, doer platform.HTTPDoer, authBase, appid, tgt, cookieHeader string) (CASResult, error) {
-	return cas.Exchange(ctx, doer, authBase, appid, tgt, cookieHeader, DecryptYWTB)
-}
+type CASResult = cas.Result
 
 // ── ywtb（来自 cas 包）────────────────────────────────────────────
 
@@ -72,7 +64,6 @@ func FetchYWTBIdentity(ctx context.Context, doer platform.HTTPDoer, baseURL, bea
 
 type (
 	XSGZStudentDetail = xsgz.StudentDetail
-	XSGZTyped         = xsgz.Typed
 	XSGZProfileData   = xsgz.ProfileData
 )
 

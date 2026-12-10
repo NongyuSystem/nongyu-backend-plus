@@ -602,15 +602,6 @@ func (s *Service) bindOrIgnore(ctx context.Context, userID int64, kind platform.
 	return err
 }
 
-// last4 取最后四个字符。
-func last4(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= 4 {
-		return s
-	}
-	return s[len(s)-4:]
-}
-
 func normalizeEmail(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
 // constantTimeEqual 常量时间比较，避免计时侧信道。
