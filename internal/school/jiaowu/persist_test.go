@@ -409,5 +409,88 @@ func TestPersist_ExpiresAtNonStableIgnoresSemester(t *testing.T) {
 	if !got.Equal(want) {
 		t.Fatalf("非稳定类应固定 staleMaxAge，期望 %v，实际 %v", want, got)
 	}
-	_ = retentionOf
+}
+
+// Redis 本身报错时，L2 必须能兜底。
+//
+// 这是 L2 最该发挥作用的场景：Redis 连接失败/熔断，但库里数据还在。
+// 改动前这里直接把 err 抛上去，学生看到 500 或被迫重新去教务取。
+func TestPersist_RedisErrorFallsBackToL2(t *testing.T) {
+	s, clk, cache, p := newPersistTestService(t)
+	user := "202502204"
+	ctx := context.Background()
+
+	// L2 里有数据。
+	payload := `[{"courseName":"Redis挂了也要能读"}]`
+	if err := p.Save(ctx, PersistRecord{
+		UserID:    user,
+		DataType:  string(DataTypeCourse),
+		Payload:   entryBytes(t, clk.Now(), payload),
+		FetchedAt: clk.Now(),
+		ExpiresAt: clk.Now().Add(180 * 24 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Redis 读直接报错（模拟连接失败 / 熔断且未启用内存降级）。
+	cache.failGet = true
+
+	snap, err := s.CacheGet(ctx, user, DataTypeCourse, false)
+	if err != nil {
+		t.Fatalf("Redis 故障时应由 L2 兜底，实际仍报错：%v", err)
+	}
+	if string(snap.Payload) != payload {
+		t.Fatalf("payload 不符：%s", snap.Payload)
+	}
+}
+
+// Redis 报错且 L2 也没数据 → 才把原始错误抛上去（不掩盖真实故障）。
+func TestPersist_RedisErrorWithoutL2StillFails(t *testing.T) {
+	s, _, cache, _ := newPersistTestService(t)
+	cache.failGet = true
+
+	if _, err := s.CacheGet(context.Background(), "u1", DataTypeCourse, false); err == nil {
+		t.Fatal("两边都不可用时应返回错误，而不是假装 miss")
+	}
+}
+
+// Redis 写失败时，回传仍应成功——数据已落 L2，下次读能恢复。
+//
+// 早先的实现是「先写 Redis，失败就 return」，等于 Redis 一抖用户就白跑
+// 一趟教务。现在改成先落 L2 再写 Redis。
+func TestPersist_RedisSetFailureStillSucceeds(t *testing.T) {
+	s, _, cache, p := newPersistTestService(t)
+	validator, err := NewSchemaValidator()
+	if err != nil {
+		t.Fatalf("构造 schema 校验器失败：%v", err)
+	}
+	s.schema = validator
+	user := "202502204"
+	ctx := context.Background()
+
+	// Redis 写失败。
+	cache.failSet = true
+
+	body := `{"payload":[{"courseName":"Redis写失败也要存住"}],"success":true,"schemaVersion":1}`
+	if _, err := s.CacheSubmit(ctx, user, DataTypeCourse, []byte(body)); err != nil {
+		t.Fatalf("Redis 写失败不应让回传失败（数据已落 L2）：%v", err)
+	}
+
+	// 关键：数据确实在 L2 里，否则这次回传彻底丢了。
+	rec, err := p.Load(ctx, user, DataTypeCourse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec == nil {
+		t.Fatal("Redis 写失败时数据应落进 L2")
+	}
+
+	// Redis 仍不可用时，读应能从 L2 兜底。
+	snap, err := s.CacheGet(ctx, user, DataTypeCourse, false)
+	if err != nil {
+		t.Fatalf("应从 L2 读到：%v", err)
+	}
+	if string(snap.Payload) != `[{"courseName":"Redis写失败也要存住"}]` {
+		t.Fatalf("内容不符：%s", snap.Payload)
+	}
 }

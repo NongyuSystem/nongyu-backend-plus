@@ -126,11 +126,15 @@ func (s *Service) persistSave(ctx context.Context, userID string, dt DataType, p
 		return
 	}
 	rec := PersistRecord{
-		UserID:    persistUserID(userID, dt),
-		DataType:  string(dt),
-		Payload:   payload,
+		UserID:   persistUserID(userID, dt),
+		DataType: string(dt),
+		Payload:  payload,
+		// 分区键必须与落库的 UserID 同源：公共类落库是 "public"，
+		// 若这里按真实学号算哈希偏移，与读路径（用 "public"）就不是同一个值。
+		// 当前公共类都不属于稳定类，走不到偏移分支，所以只是「碰巧正确」——
+		// 但那是巧合，不是设计。统一传归一后的键。
 		FetchedAt: fetchedAt,
-		ExpiresAt: s.persistExpiresAt(userID, dt, fetchedAt),
+		ExpiresAt: s.persistExpiresAt(persistUserID(userID, dt), dt, fetchedAt),
 	}
 	if err := s.persist.Save(ctx, rec); err != nil {
 		s.logger.Warn("缓存持久层写入失败（不影响本次回传）",
@@ -198,7 +202,6 @@ func (s *Service) persistDelete(ctx context.Context, userID string, dt DataType)
 }
 
 // restoreToRedis 把持久层的数据写回 Redis（L1 未命中、L2 命中时调用）。
-//
 // 写回失败不影响本次返回：数据已经从 L2 读到了，直接给用户即可。
 // 下次请求还会再走一次 L2，代价可接受。
 func (s *Service) restoreToRedis(ctx context.Context, userID string, dt DataType, entry cachedEntry) {
@@ -209,16 +212,4 @@ func (s *Service) restoreToRedis(ctx context.Context, userID string, dt DataType
 	if err := s.cache.Set(ctx, cacheDataKey(userID, dt), raw, redisRetention); err != nil {
 		s.logger.Warn("持久层数据回填 Redis 失败", "dataType", string(dt), "err", err)
 	}
-}
-
-// retentionOf 返回该类型的保留时长（运维核对用，仅对非稳定类有意义）。
-//
-// 稳定类的保留期取决于「写入时刻落在哪个学期」+ 用户偏移，
-// 不是固定时长——要算那个用 persistExpiresAt。
-func retentionOf(dt DataType) time.Duration {
-	if IsStableDataType(dt) {
-		// 稳定类的时长是动态的，这里只给一个名义值供日志展示。
-		return 0
-	}
-	return staleMaxAge
 }

@@ -159,6 +159,20 @@ func (s *Service) CacheGet(ctx context.Context, userID string, dt DataType, fall
 
 	raw, err := s.cache.Get(ctx, cacheDataKey(userID, dt))
 	if err != nil {
+		// Redis 本身出错（连接失败 / 熔断且未启用内存降级）。
+		//
+		// 这里是 L2 **最该发挥作用**的场景：Redis 挂了，但库里数据还在。
+		// 改动前只把 err 往上抛，学生看到的是 500/503 或被迫重新去教务取。
+		// 现在先试 L2，读到了就正常返回（回填 Redis 会失败，忽略即可）。
+		if entry := s.persistLoad(ctx, userID, dt); entry != nil {
+			if snap, ok := s.freshnessOf(userID, dt, *entry, fallback); ok {
+				s.logger.Warn("Redis 读失败，已用持久层数据兜底",
+					"dataType", string(dt), "err", err)
+				// 不回填：Redis 正不可用，回填必然失败且徒增噪音。
+				return snap, nil
+			}
+		}
+		// L2 也没有可用数据，才把原始错误抛上去。
 		return CacheSnapshot{}, err
 	}
 	if len(raw) == 0 {
@@ -282,19 +296,30 @@ func (s *Service) CacheSubmit(ctx context.Context, userID string, dt DataType, b
 		return CacheSnapshot{}, fmt.Errorf("jiaowu: 序列化缓存条目失败: %w", err)
 	}
 
-	if err := s.cache.Set(ctx, cacheDataKey(userID, dt), raw, redisRetention); err != nil {
-		s.audit(ctx, userID, "cache_submit", "store_failed", string(dt))
-		return CacheSnapshot{}, fmt.Errorf("jiaowu: 写缓存失败: %w", err)
-	}
-
-	// 同时落持久层。放在 Redis 写成功之后：
-	// Redis 都写不进去时再写库没有意义，而且会让 L2 里出现「L1 没有」的
-	// 不一致状态（下次读仍会命中 L2，行为上是好的，但排查时会困惑）。
+	// 先落持久层，再写 Redis。
 	//
-	// 存的是**完整的 entry 字节**（与 Redis 里那份完全一致），
-	// 不是 in.Payload。早先存纯 payload 导致 L2 读回来时按 entry 结构
-	// 解码失败、静默降级为 miss——单测覆盖不到，端到端才暴露。
+	// 顺序是刻意的：Redis 可能写失败（连接失败/熔断），而 L2 恰恰是
+	// 这种情况下唯一能存住数据的地方。若先写 Redis 并在失败时 return，
+	// 这次回传的数据就彻底丢了——学生刚取回来的数据白取，下次还得再去教务。
+	//
+	// 反过来（先 L2 后 Redis）最差情况是：L2 有数据、Redis 没有，
+	// 下次读会从 L2 命中并回填——正是我们想要的行为。
+	//
+	// 存的是**完整的 entry 字节**（与 Redis 里那份完全一致），不是 in.Payload。
+	// 早先存纯 payload 导致 L2 读回来时按 entry 结构解码失败、静默降级为
+	// miss——单测覆盖不到，端到端才暴露。
 	s.persistSave(ctx, userID, dt, raw, entry.FetchedAt)
+
+	if err := s.cache.Set(ctx, cacheDataKey(userID, dt), raw, redisRetention); err != nil {
+		// Redis 失败时**不再让整个回传失败**：数据已经安全落进 L2，
+		// 下次读会从那里恢复。对客户端而言这次回传是成功的。
+		//
+		// 早先这里直接 return 错误，等于「Redis 一抖，用户白跑一趟教务」。
+		s.logger.Warn("写 Redis 失败，数据已落持久层，本次回传仍视为成功",
+			"dataType", string(dt), "err", err)
+		s.audit(ctx, userID, "cache_submit", "redis_store_failed_persisted", string(dt))
+		return snapshotOf(entry, false), nil
+	}
 
 	s.audit(ctx, userID, "cache_submit", "ok", string(dt))
 	return snapshotOf(entry, false), nil
@@ -326,14 +351,23 @@ func (s *Service) CacheInvalidate(ctx context.Context, userID string, dt DataTyp
 		return ErrRefreshTooSoon
 	}
 
-	if err := s.cache.Delete(ctx, cacheDataKey(userID, dt)); err != nil {
-		s.audit(ctx, userID, "cache_invalidate", "delete_failed", string(dt))
-		return fmt.Errorf("jiaowu: 删除缓存失败: %w", err)
-	}
-
-	// 持久层必须同步删：否则下次读 L1 未命中、L2 命中，
-	// 旧数据被「复活」，用户看到「点了刷新还是旧数据」——比不刷新更困惑。
+	// 先删持久层，再删 Redis。
+	//
+	// 顺序要紧：Redis 删除可能失败（连接失败/熔断），若先删 Redis 并在
+	// 失败时 return，L2 里那份就留下来了——用户点「刷新」后下次读会从
+	// L2 把旧数据复活，表现为「刷新了还是旧数据」，比不刷新更让人困惑。
+	//
+	// 先删 L2 最差情况是：L2 删了、Redis 没删掉，用户这次仍读到旧值，
+	// 但下次 Redis TTL 到期或删除重试成功后就好了。方向是对的。
 	s.persistDelete(ctx, userID, dt)
+
+	if err := s.cache.Delete(ctx, cacheDataKey(userID, dt)); err != nil {
+		// 不再让整个失效请求失败：L2 已清，用户重试时会走到 L2 未命中。
+		// 但要把情况记清楚，运维排查时能看出是 Redis 侧的抖动。
+		s.logger.Warn("删 Redis 失败，持久层已清", "dataType", string(dt), "err", err)
+		s.audit(ctx, userID, "cache_invalidate", "redis_delete_failed", string(dt))
+		return nil
+	}
 
 	s.audit(ctx, userID, "cache_invalidate", "ok", string(dt))
 	return nil
@@ -348,17 +382,17 @@ func (s *Service) InvalidatePublicCache(ctx context.Context, dt DataType) error 
 	if s.cache == nil {
 		return ErrCacheUnavailable
 	}
-	if err := s.cache.Delete(ctx, cacheDataKey("", dt)); err != nil {
-		return fmt.Errorf("jiaowu: 删除公共缓存失败: %w", err)
-	}
-	// 持久层必须同步删：公共类是**全站共享键**，只删 Redis 会让
-	// 任何一个学生下次读取时从 L2 把旧数据复活——而且是复活给全校。
-	// 这条比私有类更要紧：私有类只影响一个人，公共类影响所有人。
-	//
-	// 注意 user_id 的口径：cacheDataKey 对公共类返回 "public:<dt>"，
-	// 落库时 userID 传的是调用方给的原值（公共类通常是空串或管理端传的），
-	// 所以这里用空串删——与 CacheSubmit 落库时的口径保持一致。
+
+	// 先删持久层，理由同 CacheInvalidate：Redis 删除可能失败，
+	// 先删 L2 才能保证「旧数据不会从库里复活」。
+	// 公共类是**全站共享键**，复活是复活给全校，比私有类更要紧。
 	s.persistDelete(ctx, "", dt)
+
+	if err := s.cache.Delete(ctx, cacheDataKey("", dt)); err != nil {
+		s.logger.Warn("删公共缓存 Redis 失败，持久层已清", "dataType", string(dt), "err", err)
+		s.audit(ctx, "", "public_cache_invalidate", "redis_delete_failed", string(dt))
+		return nil
+	}
 
 	s.audit(ctx, "", "public_cache_invalidate", "ok", string(dt))
 	return nil
