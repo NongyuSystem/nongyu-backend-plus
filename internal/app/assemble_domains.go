@@ -27,6 +27,8 @@ import (
 	"nongyu-backend-plus/internal/app/notify"
 	"nongyu-backend-plus/internal/config"
 	"nongyu-backend-plus/internal/content/announcement"
+	"nongyu-backend-plus/internal/content/feed"
+	feedstore "nongyu-backend-plus/internal/content/feed/store"
 	"nongyu-backend-plus/internal/content/chat"
 	"nongyu-backend-plus/internal/content/post"
 	"nongyu-backend-plus/internal/content/post/store"
@@ -444,6 +446,34 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	// 挂 engine 上靠全局鉴权保护，handler 内部再 fail-closed 一次。
 	post.RegisterReviewQueries(engine, postSvc, currentUserIDOf)
 	logger.Info("帖子域已装配：读者侧 2 条 + 会话侧 11 条（含附件上传）")
+
+	// ── 统一内容流 ────────────────────────────────────────────
+	//
+	// 把二课帖子/学校通知/农屿活动/用户帖子/广告合成一条时间线。
+	// 读端点公开（内容本身是公共可见的），挂在 engine 上。
+	//
+	// 存储：配了 DATABASE_URL 走 PG（迁移 0020），否则内存。
+	// 两者行为由 feed/store/feed_pg_test.go 的契约测试锁住。
+	//
+	// 注意：**活动与广告尚未实现**（字段结构待定），
+	// sourceSpecs 里标了 implemented=false，写入会被拒绝。
+	// 源适配器已就位（feed.FromActivity / feed.FromAd），
+	// 将来定稿只需把 implemented 改成 true 并接上数据源。
+	if pgPool != nil {
+		feedRepo, ferr := feedstore.NewFeedPGRepo(context.Background(), pgPool, clock.Now)
+		if ferr != nil {
+			logger.Error("内容流仓储构造失败，内容流未装配", "err", ferr.Error())
+		} else {
+			feedSvc := feed.New(feedRepo).WithClock(clock.Now)
+			feed.Register(engine, feedSvc)
+			logger.Info("内容流已装配：GET /feed + GET /feed/:id",
+				"store", "postgres", "search_index", feedRepo.TrgmReady())
+		}
+	} else {
+		feedSvc := feed.New(feed.NewMemoryRepo()).WithClock(clock.Now)
+		feed.Register(engine, feedSvc)
+		logger.Warn("内容流使用内存存储：未配置 DATABASE_URL，重启即丢")
+	}
 
 	// 皮肤包上传 / 下载服务（issue #53 / ADR-0003、0004、0006）。
 	//

@@ -1,0 +1,177 @@
+package feed
+
+// 内存实现：让 feed 的全部逻辑（排序、游标、筛选、搜索）在不依赖 PG 的
+// 情况下可测。与 store/feed_pg.go 的行为必须一致，由 feed_test.go 锁住。
+//
+// 为什么值得写第二个实现：排序与游标是 content 流最容易错的地方
+// （三元组 DESC、NULL 处理、同时间多行的稳定性），而这些错误在 PG 里
+// 只能靠起数据库才发现。内存实现让它们能在普通 go test 里被覆盖。
+
+import (
+	"context"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// MemoryRepo 是 Repo 的内存实现（仅测试与本地开发）。
+type MemoryRepo struct {
+	mu     sync.RWMutex
+	items  map[int64]*Item
+	nextID int64
+	now    func() time.Time
+}
+
+// NewMemoryRepo 构造内存实现。
+func NewMemoryRepo() *MemoryRepo {
+	return &MemoryRepo{
+		items: make(map[int64]*Item),
+		now:   time.Now,
+	}
+}
+
+// WithClock 注入时钟（测试用）。
+func (r *MemoryRepo) WithClock(now func() time.Time) *MemoryRepo {
+	r.now = now
+	return r
+}
+
+// Upsert 按 (source_type, source_id) 幂等写入。
+func (r *MemoryRepo) Upsert(_ context.Context, it *Item) error {
+	if it == nil {
+		return ErrInvalidItem
+	}
+	if err := it.Validate(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	// 找已有的同源条目
+	for id, existing := range r.items {
+		if existing.SourceType == it.SourceType && existing.SourceID == it.SourceID {
+			cp := *it
+			cp.ID = id // 保留原 ID，模拟 PG 的 upsert 语义
+			r.items[id] = &cp
+			it.ID = id
+			return nil
+		}
+	}
+	r.nextID++
+	cp := *it
+	cp.ID = r.nextID
+	r.items[cp.ID] = &cp
+	it.ID = cp.ID
+	return nil
+}
+
+// List 按 Query 取一页，排序与 PG 实现一致。
+func (r *MemoryRepo) List(_ context.Context, q Query, after Cursor, limit int) ([]*Item, bool, error) {
+	if limit <= 0 {
+		return nil, false, nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	now := r.now()
+	var out []*Item
+	for _, it := range r.items {
+		// 固定过滤：未删 + 未过期
+		if it.ExpiresAt != nil && !it.ExpiresAt.After(now) {
+			continue
+		}
+		// 筛选
+		if q.Source != "" && it.SourceType != q.Source {
+			continue
+		}
+		if q.Pinned != nil && it.Pinned != *q.Pinned {
+			continue
+		}
+		if !q.From.IsZero() && it.FeedAt.Before(q.From) {
+			continue
+		}
+		if !q.To.IsZero() && it.FeedAt.After(q.To) {
+			continue
+		}
+		// 搜索（不区分大小写的子串，与 PG 的 ILIKE 对齐）
+		if kw := strings.TrimSpace(q.Keyword); kw != "" {
+			if !strings.Contains(strings.ToLower(it.SearchText), strings.ToLower(kw)) {
+				continue
+			}
+		}
+		out = append(out, it)
+	}
+
+	// 排序：pinned DESC, feed_at DESC, id DESC
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Pinned != b.Pinned {
+			return a.Pinned // true 在前
+		}
+		if !a.FeedAt.Equal(b.FeedAt) {
+			return a.FeedAt.After(b.FeedAt)
+		}
+		return a.ID > b.ID
+	})
+
+	// 游标：严格排在 after 之后
+	if !after.Zero() {
+		filtered := out[:0]
+		for _, it := range out {
+			if afterLess(it, after) {
+				filtered = append(filtered, it)
+			}
+		}
+		out = filtered
+	}
+
+	hasMore := len(out) > limit
+	if hasMore {
+		out = out[:limit]
+	}
+	return out, hasMore, nil
+}
+
+// afterLess 判断 it 是否严格排在游标之后（与 SQL 的三元组条件等价）。
+func afterLess(it *Item, c Cursor) bool {
+	if it.Pinned != c.Pinned {
+		return !it.Pinned // 游标是 pinned=true 时，false 的行都在其后
+	}
+	if !it.FeedAt.Equal(c.FeedAt) {
+		return it.FeedAt.Before(c.FeedAt)
+	}
+	return it.ID < c.ID
+}
+
+// FindByID 取单条。
+func (r *MemoryRepo) FindByID(_ context.Context, id int64) (*Item, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	it, ok := r.items[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := *it
+	return &cp, nil
+}
+
+// MarkDeleted 软删。
+func (r *MemoryRepo) MarkDeleted(_ context.Context, id int64, _ time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.items, id)
+	return nil
+}
+
+// DeleteBySource 按来源软删。
+func (r *MemoryRepo) DeleteBySource(_ context.Context, st SourceType, sourceID int64, _ time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for id, it := range r.items {
+		if it.SourceType == st && it.SourceID == sourceID {
+			delete(r.items, id)
+		}
+	}
+	return nil
+}

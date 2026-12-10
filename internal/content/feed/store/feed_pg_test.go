@@ -1,0 +1,313 @@
+package store_test
+
+// PG 契约测试：用同一套场景跑内存与 PG 两个实现并逐项比对。
+//
+// 为什么必须做：排序三元组、游标条件、过期过滤、LIKE 转义这几处
+// 在内存实现和 SQL 里是两套写法，任何一处语义不同都会让线上表现与测试不符。
+//
+// 无 DATABASE_URL 时自动 skip。
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"nongyu-backend-plus/internal/content/feed"
+	"nongyu-backend-plus/internal/content/feed/store"
+	"nongyu-backend-plus/internal/platform/pg"
+	"nongyu-backend-plus/migrations"
+)
+
+const testSchemaName = "nongyu-backend-plus/internal/content/feed"
+
+// TestMain 把 DATABASE_URL 指向本包专属 schema。
+func TestMain(m *testing.M) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if isolated, err := pg.EnsureTestSchema(ctx, dsn, testSchemaName); err == nil {
+			_ = os.Setenv("DATABASE_URL", isolated)
+		}
+		cancel()
+	}
+	os.Exit(m.Run())
+}
+
+// newPGService 连库、建表并返回 PG 实现。
+func newPGService(t *testing.T) *feed.Service {
+	t.Helper()
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("未配置 DATABASE_URL，跳过 PG 契约测试")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("连接数据库失败：%v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	if err := applyFeedSchema(ctx, pool); err != nil {
+		t.Fatalf("建表失败：%v", err)
+	}
+	if _, err := pool.Exec(ctx, `TRUNCATE feed_items RESTART IDENTITY`); err != nil {
+		t.Fatalf("清表失败：%v", err)
+	}
+
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	repo, err := store.NewFeedPGRepo(ctx, pool, func() time.Time { return base })
+	if err != nil {
+		t.Fatalf("构造仓储失败：%v", err)
+	}
+	return feed.New(repo).WithClock(func() time.Time { return base })
+}
+
+// applyFeedSchema 用迁移文件建表。
+//
+// 走 embed 的 migrations.Files() 而不是相对路径读文件：
+// 相对路径随 go test 工作目录变化，且 embed 里的就是生产执行的那份 SQL。
+func applyFeedSchema(ctx context.Context, pool *pgxpool.Pool) error {
+	files, err := migrations.Files()
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		if !strings.Contains(f.Name, "feed") {
+			continue
+		}
+		if _, err := pool.Exec(ctx, f.SQL); err != nil {
+			// 迁移里有 DO $$ ... $$ 包住的扩展创建，pg_trgm 不可用时会 NOTICE 而非报错。
+			// 但其它错误要暴露出来。
+			if strings.Contains(err.Error(), "pg_trgm") {
+				continue
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// TestPGAndMemoryAgree 用同一套场景跑两个实现，逐条比对结果。
+func TestPGAndMemoryAgree(t *testing.T) {
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	// 构造场景：混合来源、不同时间、置顶、过期
+	build := func(svc *feed.Service) {
+		ctx := context.Background()
+		mustUpsert := func(it *feed.Item, err error) {
+			if err != nil {
+				t.Fatalf("构造失败：%v", err)
+			}
+			if err := svc.Upsert(ctx, it); err != nil {
+				t.Fatalf("写入失败：%v", err)
+			}
+		}
+
+		p1, e1 := feed.FromPost(1, "帖子篮球赛", "正文", "", "作者A", base.Add(-1*time.Hour))
+		mustUpsert(p1, e1)
+		p2, e2 := feed.FromPost(2, "帖子讲座", "量子计算", "", "作者B", base.Add(-3*time.Hour))
+		mustUpsert(p2, e2)
+
+		past := base.Add(-30 * time.Minute)
+		a1, e3 := feed.FromAnnouncement(1, "置顶通知", "重要", true, base.Add(-48*time.Hour), nil)
+		mustUpsert(a1, e3)
+		a2, e4 := feed.FromAnnouncement(2, "过期通知", "旧", false, base.Add(-2*time.Hour), &past)
+		mustUpsert(a2, e4)
+
+		s1, e5 := feed.FromSecondclassPost(1, "二课篮球", "活动", "", base.Add(-2*time.Hour))
+		mustUpsert(s1, e5)
+	}
+
+	memRepo := feed.NewMemoryRepo().WithClock(func() time.Time { return base })
+	memSvc := feed.New(memRepo).WithClock(func() time.Time { return base })
+	pgSvc := newPGService(t)
+
+	build(memSvc)
+	build(pgSvc)
+
+	ctx := context.Background()
+
+	cases := []struct {
+		name string
+		q    feed.Query
+	}{
+		{"全部", feed.Query{}},
+		{"只看帖子", feed.Query{Source: feed.SourcePost}},
+		{"只看通知", feed.Query{Source: feed.SourceAnnouncement}},
+		{"搜索篮球", feed.Query{Keyword: "篮球"}},
+		{"搜索量子", feed.Query{Keyword: "量子"}},
+		{"帖子里搜篮球", feed.Query{Source: feed.SourcePost, Keyword: "篮球"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			memPage, err := memSvc.List(ctx, tc.q, "", 10)
+			if err != nil {
+				t.Fatalf("内存实现失败：%v", err)
+			}
+			pgPage, err := pgSvc.List(ctx, tc.q, "", 10)
+			if err != nil {
+				t.Fatalf("PG 实现失败：%v", err)
+			}
+
+			if len(memPage.Items) != len(pgPage.Items) {
+				t.Fatalf("条数不一致：memory=%d pg=%d", len(memPage.Items), len(pgPage.Items))
+			}
+			for i := range memPage.Items {
+				m, p := memPage.Items[i], pgPage.Items[i]
+				if m.SourceType != p.SourceType || m.SourceID != p.SourceID {
+					t.Fatalf("第 %d 条来源不一致：memory=%s/%d pg=%s/%d",
+						i, m.SourceType, m.SourceID, p.SourceType, p.SourceID)
+				}
+				if !m.FeedAt.Equal(p.FeedAt) {
+					t.Fatalf("第 %d 条 feed_at 不一致：memory=%s pg=%s",
+						i, m.FeedAt, p.FeedAt)
+				}
+				if m.Pinned != p.Pinned {
+					t.Fatalf("第 %d 条 pinned 不一致", i)
+				}
+			}
+		})
+	}
+}
+
+// TestPGSortsByTriple 验证 PG 的排序与内存实现一致（置顶优先）。
+func TestPGSortsByTriple(t *testing.T) {
+	svc := newPGService(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	// 普通较新
+	a, _ := feed.FromPost(1, "普通较新", "", "", "", base.Add(-1*time.Hour))
+	if err := svc.Upsert(ctx, a); err != nil {
+		t.Fatalf("写入失败：%v", err)
+	}
+	// 置顶最旧
+	b, _ := feed.FromAnnouncement(1, "置顶最旧", "", true, base.Add(-72*time.Hour), nil)
+	if err := svc.Upsert(ctx, b); err != nil {
+		t.Fatalf("写入失败：%v", err)
+	}
+
+	page, err := svc.List(ctx, feed.Query{}, "", 10)
+	if err != nil {
+		t.Fatalf("List 失败：%v", err)
+	}
+	if len(page.Items) != 2 {
+		t.Fatalf("应有 2 条，实际 %d", len(page.Items))
+	}
+	if page.Items[0].Title != "置顶最旧" {
+		t.Fatalf("PG 侧置顶应排第一，实际 %q", page.Items[0].Title)
+	}
+}
+
+// TestPGCursorPagination 验证 PG 游标翻页不重不漏。
+func TestPGCursorPagination(t *testing.T) {
+	svc := newPGService(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	for i := 0; i < 15; i++ {
+		it, _ := feed.BuildItem(feed.SourceInput{
+			SourceType: feed.SourcePost, SourceID: int64(i + 1), Title: "内容",
+			PublishedAt: base.Add(-time.Duration(i) * time.Minute),
+		})
+		if err := svc.Upsert(ctx, it); err != nil {
+			t.Fatalf("写入失败：%v", err)
+		}
+	}
+
+	seen := map[int64]bool{}
+	cursor := ""
+	for {
+		page, err := svc.List(ctx, feed.Query{}, cursor, 4)
+		if err != nil {
+			t.Fatalf("List 失败：%v", err)
+		}
+		for _, it := range page.Items {
+			if seen[it.ID] {
+				t.Fatalf("ID=%d 重复出现", it.ID)
+			}
+			seen[it.ID] = true
+		}
+		if !page.HasMore {
+			break
+		}
+		cursor = feed.EncodeCursor(page.Next)
+	}
+	if len(seen) != 15 {
+		t.Fatalf("应遍历到 15 条，实际 %d（Pg 游标漏条）", len(seen))
+	}
+}
+
+// TestPGExpiredHidden 验证 PG 侧过期过滤。
+func TestPGExpiredHidden(t *testing.T) {
+	svc := newPGService(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	past := base.Add(-time.Hour)
+	it, _ := feed.BuildItem(feed.SourceInput{
+		SourceType: feed.SourceAnnouncement, SourceID: 1, Title: "已过期",
+		PublishedAt: base.Add(-2 * time.Hour), ExpiresAt: &past,
+	})
+	if err := svc.Upsert(ctx, it); err != nil {
+		t.Fatalf("写入失败：%v", err)
+	}
+
+	page, err := svc.List(ctx, feed.Query{}, "", 10)
+	if err != nil {
+		t.Fatalf("List 失败：%v", err)
+	}
+	if len(page.Items) != 0 {
+		t.Fatalf("PG 侧过期内容不该出现，实际 %d 条", len(page.Items))
+	}
+}
+
+// TestPGUpsertIdempotent 验证 PG 的幂等写入。
+func TestPGUpsertIdempotent(t *testing.T) {
+	svc := newPGService(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	for i := 0; i < 3; i++ {
+		it, _ := feed.FromPost(99, "同一篇", "正文", "", "作者", base)
+		if err := svc.Upsert(ctx, it); err != nil {
+			t.Fatalf("第 %d 次写入失败：%v", i+1, err)
+		}
+	}
+	page, _ := svc.List(ctx, feed.Query{}, "", 10)
+	if len(page.Items) != 1 {
+		t.Fatalf("同源重复写入应只有 1 条，实际 %d", len(page.Items))
+	}
+}
+
+// TestPGLIKEWildcardEscaped 验证搜索里的通配符被转义。
+//
+// 不转义的后果：用户搜 "50%" 会变成通配模式，结果莫名其妙。
+func TestPGLIKEWildcardEscaped(t *testing.T) {
+	svc := newPGService(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	a, _ := feed.FromPost(1, "打五折 50%", "", "", "", base)
+	if err := svc.Upsert(ctx, a); err != nil {
+		t.Fatalf("写入失败：%v", err)
+	}
+	b, _ := feed.FromPost(2, "完全无关的标题", "", "", "", base)
+	if err := svc.Upsert(ctx, b); err != nil {
+		t.Fatalf("写入失败：%v", err)
+	}
+
+	// 搜 "50%" 应只命中第一条，而不是把 % 当通配符命中全部
+	page, err := svc.List(ctx, feed.Query{Keyword: "50%"}, "", 10)
+	if err != nil {
+		t.Fatalf("搜索失败：%v", err)
+	}
+	if len(page.Items) != 1 {
+		t.Fatalf("「50%%」应只命中 1 条，实际 %d（通配符未转义）", len(page.Items))
+	}
+}
