@@ -6,7 +6,8 @@
 // 这个真正拿配方去发请求，确认二课平台认这条配方（也就是客户端照做能否拿到数据）。
 //
 // 用法（密码走环境变量）：
-//   SC_STUDENT=... SC_APP_PASS=... SC_PU_PASS=... go run tools/e2e_recipe_replay.go
+//
+//	SC_STUDENT=... SC_APP_PASS=... SC_PU_PASS=... go run tools/e2e_recipe_replay.go
 package main
 
 import (

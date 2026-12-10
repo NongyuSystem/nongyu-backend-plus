@@ -44,9 +44,9 @@ type Device struct {
 	Platform string
 	Token    string
 	// APNSEnv 仅 iOS 有意义：sandbox 与 prod 的 token 互不通用。
-	APNSEnv  string
-	DeviceID string
-	Enabled  bool
+	APNSEnv    string
+	DeviceID   string
+	Enabled    bool
 	LastSeenAt time.Time
 }
 

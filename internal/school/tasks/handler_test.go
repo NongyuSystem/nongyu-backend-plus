@@ -111,11 +111,11 @@ func TestHTTPSyncThenBoard(t *testing.T) {
 				"courseName": "人工智能导论",
 				"tasks": []map[string]any{
 					{
-						"taskId":   "1",
-						"taskName": "实验报告汇总",
-						"taskType": "上传文件",
-						"deadline": "2026-12-31T23:59:00+08:00",
-						"status":   "unsubmitted",
+						"taskId":    "1",
+						"taskName":  "实验报告汇总",
+						"taskType":  "上传文件",
+						"deadline":  "2026-12-31T23:59:00+08:00",
+						"status":    "unsubmitted",
 						"canSubmit": true,
 					},
 				},

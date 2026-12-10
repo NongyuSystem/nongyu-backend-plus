@@ -3,9 +3,10 @@
 // e2e_secondclass_full.go —— 二课域全部端点的完整验证（手动运行）。
 //
 // 覆盖 7 条路由：
-//   GET/POST/DELETE /school/secondclass/cache/:dataType   （36 个 dataType 各测一遍）
-//   GET             /school/secondclass/recipe/:recipeId  （14 个写类配方）
-//   GET/POST/DELETE /school/secondclass-session           （PU token 托管）
+//
+//	GET/POST/DELETE /school/secondclass/cache/:dataType   （36 个 dataType 各测一遍）
+//	GET             /school/secondclass/recipe/:recipeId  （14 个写类配方）
+//	GET/POST/DELETE /school/secondclass-session           （PU token 托管）
 //
 // 用法：go run tools/e2e_secondclass_full.go
 // 密码从环境变量读，不硬编码：SC_STUDENT / SC_APP_PASS / SC_PU_PASS

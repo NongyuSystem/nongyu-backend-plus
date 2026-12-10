@@ -212,8 +212,8 @@ func Load() (Config, error) {
 		FCMProjectID: envOr("FCM_PROJECT_ID", ""),
 		// FCMSendEnabled 是总开关：凭据配了但不想真发时置 false，便于灰度。
 		FCMSendEnabled: envBoolOr("FCM_SEND_ENABLED", false),
-		SMTPFrom:     envOr("SMTP_FROM", ""),
-		SMTPInsecure: envBoolOr("SMTP_INSECURE", false),
+		SMTPFrom:       envOr("SMTP_FROM", ""),
+		SMTPInsecure:   envBoolOr("SMTP_INSECURE", false),
 	}
 
 	if cfg.ShutdownTimeoutSec <= 0 {

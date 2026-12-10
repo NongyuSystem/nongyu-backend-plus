@@ -90,10 +90,10 @@ func (s *Service) WithTicketProvider(p TicketProvider) *Service {
 
 // SyncInput 是一次同步的入参。
 type SyncInput struct {
-	UserID   int64
-	Semester string
+	UserID    int64
+	Semester  string
 	FetchedAt time.Time
-	Courses  []SyncCourse
+	Courses   []SyncCourse
 }
 
 // Sync 处理客户端回传的解析结果。
@@ -238,18 +238,18 @@ func buildItem(userID int64, classID, courseName string, t SyncTask, now time.Ti
 	}
 
 	it := Item{
-		UserID:      userID,
-		TaskKey:     TaskKey(classID, taskID),
-		ClassID:     classID,
-		TaskID:      taskID,
-		CourseName:  strings.TrimSpace(courseName),
-		TaskName:    name,
-		TaskType:    strings.TrimSpace(t.TaskType),
-		Deadline:    deadline,
-		Status:      status,
-		CanSubmit:   t.CanSubmit,
-		CanResubmit: t.CanResubmit,
-		FirstSeenAt: now,
+		UserID:       userID,
+		TaskKey:      TaskKey(classID, taskID),
+		ClassID:      classID,
+		TaskID:       taskID,
+		CourseName:   strings.TrimSpace(courseName),
+		TaskName:     name,
+		TaskType:     strings.TrimSpace(t.TaskType),
+		Deadline:     deadline,
+		Status:       status,
+		CanSubmit:    t.CanSubmit,
+		CanResubmit:  t.CanResubmit,
+		FirstSeenAt:  now,
 		LastSyncedAt: now,
 	}
 	it.Fingerprint = it.ComputeFingerprint()
@@ -335,8 +335,8 @@ func (s *Service) Ack(ctx context.Context, in AckInput) (AckResult, error) {
 
 // Board 是任务板展示模型。
 type Board struct {
-	Items    []Item
-	Summary  Summary
+	Items     []Item
+	Summary   Summary
 	SyncState SyncState
 }
 

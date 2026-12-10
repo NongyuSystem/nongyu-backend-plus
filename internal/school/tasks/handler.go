@@ -127,10 +127,10 @@ type boardItemView struct {
 	CanSubmit   bool   `json:"canSubmit"`
 	CanResubmit bool   `json:"canResubmit"`
 
-	IsNew       bool   `json:"isNew"`
-	Read        bool   `json:"read"`
-	Dismissed   bool   `json:"dismissed"`
-	FirstSeenAt string `json:"firstSeenAt"`
+	IsNew        bool   `json:"isNew"`
+	Read         bool   `json:"read"`
+	Dismissed    bool   `json:"dismissed"`
+	FirstSeenAt  string `json:"firstSeenAt"`
 	LastSyncedAt string `json:"lastSyncedAt"`
 }
 

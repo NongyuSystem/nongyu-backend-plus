@@ -22,9 +22,9 @@ import (
 
 // stubDoer 记录请求并按 URL 返回预设响应。
 type stubDoer struct {
-	calls    []*http.Request
-	bodies   [][]byte
-	respond  func(req *http.Request, body []byte) (*http.Response, error)
+	calls   []*http.Request
+	bodies  [][]byte
+	respond func(req *http.Request, body []byte) (*http.Response, error)
 }
 
 func (s *stubDoer) Do(ctx context.Context, req *http.Request) (*http.Response, error) {
@@ -224,11 +224,11 @@ func TestFCMSendBuildsCorrectPayload(t *testing.T) {
 
 	var payload struct {
 		Message struct {
-			Token        string            `json:"token"`
+			Token        string                       `json:"token"`
 			Notification struct{ Title, Body string } `json:"notification"`
-			Data         map[string]string `json:"data"`
+			Data         map[string]string            `json:"data"`
 			Android      struct {
-				Priority     string `json:"priority"`
+				Priority     string               `json:"priority"`
 				Notification struct{ Tag string } `json:"notification"`
 			} `json:"android"`
 		} `json:"message"`

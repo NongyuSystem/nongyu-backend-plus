@@ -78,7 +78,7 @@ type Item struct {
 	Fingerprint string
 
 	// FirstSeenAt 记录首次出现时刻，用于「新任务」排序。
-	FirstSeenAt time.Time
+	FirstSeenAt  time.Time
 	LastSyncedAt time.Time
 
 	// 用户态：只由 ack 写，sync 永不覆盖。
@@ -123,9 +123,9 @@ func (it Item) ComputeFingerprint() string {
 
 // SyncCourse 是客户端回传的一门课的解析结果。
 type SyncCourse struct {
-	ClassID    string       `json:"classId"`
-	CourseName string       `json:"courseName"`
-	Tasks      []SyncTask   `json:"tasks"`
+	ClassID    string     `json:"classId"`
+	CourseName string     `json:"courseName"`
+	Tasks      []SyncTask `json:"tasks"`
 }
 
 // SyncTask 是客户端回传的单条任务。
@@ -145,9 +145,9 @@ type SyncTask struct {
 
 // SyncResult 是一次同步的效果回执。
 type SyncResult struct {
-	Added     int      `json:"added"`
-	Updated   int      `json:"updated"`
-	Unchanged int      `json:"unchanged"`
+	Added       int      `json:"added"`
+	Updated     int      `json:"updated"`
+	Unchanged   int      `json:"unchanged"`
 	NewTaskKeys []string `json:"newTaskKeys"`
 	// ShouldNotify 告诉客户端「要不要弹本地通知」。
 	// 后端不直接推，避免同一件事既弹本地通知又发系统推送。
@@ -160,9 +160,9 @@ type SyncResult struct {
 
 // SyncState 是同步水位，用于决定 needSync。
 type SyncState struct {
-	UserID        int64
-	LastSyncAt    *time.Time
-	LastRecipeAt  *time.Time
+	UserID       int64
+	LastSyncAt   *time.Time
+	LastRecipeAt *time.Time
 	// ConsecutiveMiss 是连续「无新任务」的次数，用于逐步降低推送频率。
 	ConsecutiveMiss int
 }
