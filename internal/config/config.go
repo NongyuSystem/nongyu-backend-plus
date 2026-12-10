@@ -33,6 +33,12 @@ type Config struct {
 	Addr string
 	// AppEnv 是运行环境标识（dev / staging / prod），仅用于日志与行为开关。
 	AppEnv string
+	// LogLevel 控制进程日志（slog）的最低级别：debug / info / warn / error。
+	//
+	// 默认 info。放这里的理由：排查问题时常需要临时开 debug，
+	// 若写死在 main.go 就只能改代码重新发版。
+	// 但**生产不要长期开 debug**——日志量会显著上升。
+	LogLevel string
 	// ShutdownTimeoutSec 是优雅关停等待在途请求的最长秒数。
 	ShutdownTimeoutSec int
 	// TicketKey 是 Cipher 实现对票据做封装所用的密钥。
@@ -159,6 +165,7 @@ func Load() (Config, error) {
 	cfg := Config{
 		Addr:               envOr("ADDR", ":8080"),
 		AppEnv:             envOr("APP_ENV", "dev"),
+		LogLevel:           envOr("LOG_LEVEL", "info"),
 		ShutdownTimeoutSec: envIntOr("SHUTDOWN_TIMEOUT_SEC", 10),
 		// 缺项有安全默认值：占位密钥 + 5 秒超时 + 空白名单。
 		TicketKey:               envOr("TICKET_KEY", placeholderTicketKey),
