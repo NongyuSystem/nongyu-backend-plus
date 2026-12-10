@@ -27,6 +27,7 @@
               "id": {
                 "type": [
                   "integer",
+                  "string",
                   "null"
                 ]
               },
@@ -74,6 +75,31 @@
               },
               "description": {
                 "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "allowCollegeNames": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "allowClassNames": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "realPeriod": {
+                "type": [
+                  "number",
                   "string",
                   "null"
                 ]

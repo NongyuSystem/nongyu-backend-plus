@@ -198,15 +198,33 @@ var pageRecipes = map[DataType]Recipe{
 		Fields: []RecipeField{}, Headers: deviceHeaders,
 	},
 	DataTypeActList: {
-		// 主接口取 #14 getActivityByName；同组的 #17 getMyActivitySearchList / #25
-		// getGroupActivityList / #37 getUserSchoolActList / #43 selectBeSignAdminActList
-		// 也归到 actList，按「一个 dataType 一条主配方」只取其一。
-		ID: "secondclass.act.getActivityByName", Target: "secondclass",
-		Method: "POST", Path: "/query/solrAct/v1.0.0/getActivityByName",
+		// ── 主配方：新接口 getUserSchoolActList ──────────────────
+		//
+		// 为什么主配方换到这里（2026-12-10 实测定案）：
+		//
+		// 老接口 /query/solrAct/v1.0.0/getActivityByName 有两条硬伤：
+		//   1. title **必填**，传空串返回 code:11 参数错误——
+		//      客户端拿到的配方会强迫用户先输关键字，无法直接列全部活动；
+		//   2. 按相关度排序且数据**止于 2024-10**（翻到最后一页 363 页
+		//      才见到 2024-10-19），2025/2026 的活动完全看不到。
+		//
+		// 新接口同时满足两种用法，实测：
+		//   - 不带 actName       → 返回最新 20 条（2026-12 真实数据）
+		//   - actName=篮球       → 返回 6 条名称匹配的 2026 年活动
+		//   - actName=不存在词    → 返回 0 条
+		// 即**一个接口覆盖「列全部」与「按名称搜」**，不需要第二个配方。
+		//
+		// 同组其它接口（getMyActivitySearchList / getGroupActivityList /
+		// selectBeSignAdminActList）仍归 actList，但按「一个 dataType 一条主配方」
+		// 只取其一；它们的配方可按需通过 RecipeForID 单独下发。
+		ID: "secondclass.act.getUserSchoolActList", Target: "secondclass",
+		Method: "POST", Path: "/act/actInfo/v1.0.0/getUserSchoolActList",
 		ContentType: "form", Auth: clientAuth,
 		Params: []RecipeParam{
-			{Name: "title", Origin: "client_local", Note: "活动名称关键字，客户端现场输入"},
-			{Name: "page", Origin: "client_local", Note: "分页页码，客户端现场产生"},
+			// 三个参数**全部可选**：实测都不传也能正常返回（code:0）。
+			{Name: "actName", Origin: "optional", Note: "活动名称关键字；留空表示不按名称过滤（实测留空可正常列全部）"},
+			{Name: "page", Origin: "optional", Note: "分页页码，从 1 开始；不传默认第 1 页"},
+			{Name: "sortType", Origin: "optional", Note: "排序方式：1=按结束时间，2=按开始时间；不传由服务端默认"},
 		},
 		Fields: []RecipeField{}, Headers: deviceHeaders,
 	},
@@ -618,7 +636,39 @@ var writeRecipes = map[string]Recipe{
 	},
 }
 
-// RecipeForID 按稳定配方 id 取写类配方（规格 §6.1 的独立端点用）。
+// legacyReadRecipes 是「已废弃但仍保留可取」的读配方。
+//
+// 维护者定案：「两个配方都存在就留着」。所以老接口不删，
+// 但**必须标明为什么不该用**，否则留着就是留坑。
+//
+// 为什么独立成表：
+//   - pageRecipes 是「1 dataType : 1 主配方」，一个 dataType 塞两条会静默覆盖；
+//   - writeRecipes 被 TestWriteRecipes_ExactlyFourteenUniqueIDs 守着
+//     「恰好 14 条写操作」，把读配方混进去会破坏那张表的语义。
+//
+// RecipeForID 会同时查 writeRecipes 与本表，所以这里的东西照样能通过
+// GET /school/secondclass/recipe/:recipeId 取到。
+var legacyReadRecipes = map[string]Recipe{
+	"secondclass.act.getActivityByName": {
+		ID: "secondclass.act.getActivityByName", Target: "secondclass",
+		Method: "POST", Path: "/query/solrAct/v1.0.0/getActivityByName",
+		ContentType: "form", Auth: clientAuth,
+		Params: []RecipeParam{
+			// 老接口的 title 是**必填**，空串返回 code:11。
+			// 这里 Required 必须为 true，否则客户端会以为可以不传而踩 code:11。
+			{Name: "title", Required: true, Origin: "client_local",
+				Note: "【必填】活动名称关键字，空串会返回 code:11 参数错误"},
+			{Name: "page", Origin: "optional", Note: "分页页码，从 1 开始"},
+		},
+		Fields: []RecipeField{}, Headers: deviceHeaders,
+	},
+}
+
+// RecipeForID 按稳定配方 id 取配方（规格 §6.1 的独立端点用）。
+//
+// 查两张表：写类配方（writeRecipes）+ 已废弃的读配方（legacyReadRecipes）。
+// 后者的存在意义是「老接口保留可取」——维护者定案两个都留着，
+// 但读配方不能塞进 writeRecipes（那张表被测试守着「恰好 14 条写操作」）。
 //
 // 这是纯白名单查表：未知 id 返回 false，调用方据此回 400；绝不把用户输入的
 // recipeId 拼进任何路径、键或出站 URL（后端零出站，规格 §3.3 / §6.8）。
@@ -626,6 +676,9 @@ var writeRecipes = map[string]Recipe{
 // 与 RecipeFor 一样，返回前填好 URL。
 func RecipeForID(recipeID string) (Recipe, bool) {
 	r, ok := writeRecipes[recipeID]
+	if !ok {
+		r, ok = legacyReadRecipes[recipeID]
+	}
 	if !ok {
 		return Recipe{}, false
 	}

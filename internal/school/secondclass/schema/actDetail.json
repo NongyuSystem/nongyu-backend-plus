@@ -49,9 +49,26 @@
             "type": "string"
           }
         },
+        "allowClassNames": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "realPeriod": {
+          "type": [
+            "number",
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": [
             "integer",
+            "string",
             "null"
           ]
         },
