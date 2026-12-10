@@ -175,11 +175,26 @@ func submitActivitiesHandler(svc *Service) gin.HandlerFunc {
 				})
 				return
 			}
+			// 记一次失败：连续失败会触发退避，避免客户端反复重试打爆上游。
+			_ = svc.RecordIngestFailure(c.Request.Context(), err.Error())
 			c.JSON(http.StatusInternalServerError, errorResponse{
 				Code: codeInternal, Message: "提交活动失败",
 			})
 			return
 		}
+
+		// 成功回灌：更新「上次回灌时间」，下次 /feed 就不再下发配方。
+		//
+		// 只有 accepted > 0 才算有效回灌——全部被跳过（脏数据）时
+		// 数据并没有变新，不该重置新鲜度。
+		if res.Accepted > 0 {
+			if rerr := svc.RecordIngestSuccess(c.Request.Context()); rerr != nil &&
+				svc.Logger() != nil {
+				svc.Logger().Warn("记录回灌时间失败（不影响提交结果）",
+					"err", rerr.Error())
+			}
+		}
+
 		c.JSON(http.StatusOK, res)
 	}
 }
@@ -218,6 +233,12 @@ type listResponse struct {
 	Items   []itemView `json:"items"`
 	Next    string     `json:"next,omitempty"`
 	HasMore bool       `json:"hasMore"`
+
+	// Refresh 只在「无条件第一页且数据过期」时出现。
+	//
+	// 客户端拿到它就按 recipe 抓 i川农，再 POST 回灌端点（带 ingestToken）。
+	// 其它情况（翻页/筛选/搜索/数据还新）该字段为空。
+	Refresh *RefreshHint `json:"refresh,omitempty"`
 }
 
 func viewOf(it *Item) itemView {
@@ -341,6 +362,25 @@ func listHandler(svc *Service) gin.HandlerFunc {
 		if page.HasMore {
 			resp.Next = EncodeCursor(page.Next)
 		}
+
+		// 回灌判定：只有「无条件第一页」才考虑下发刷新配方。
+		//
+		// 为什么限定这种请求：只有它代表「用户在拉取全量首屏」。
+		// 翻页、筛选、搜索都不该触发回灌——那会让客户端在用户
+		// 只是翻到第 3 页时突然去抓一遍二课接口。
+		//
+		// limit **不参与判定**：它只影响返回条数，不影响请求语义。
+		if IsUnconditionalFirstPage(q, c.Query("cursor")) {
+			uid, _ := userIDOf(c)
+			// 失败只记日志，不影响 feed 返回——刷新是增强功能。
+			if hint, herr := svc.MaybeOfferRefresh(c.Request.Context(), strconv.FormatInt(uid, 10)); herr == nil {
+				resp.Refresh = hint
+			} else if svc.Logger() != nil {
+				svc.Logger().Warn("判定刷新失败（不影响 feed 返回）",
+					"err", herr.Error())
+			}
+		}
+
 		c.JSON(http.StatusOK, resp)
 	}
 }

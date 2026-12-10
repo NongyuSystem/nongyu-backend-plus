@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,25 @@ type Service struct {
 	// reviewRepo 是管理端核对所需的存储（装配层注入）。
 	// nil 表示未启用 —— 核对端点返回 503，不影响内容流本身。
 	reviewRepo ReviewRepo
+
+	// 回灌刷新能力（装配层注入）。
+	//
+	// nil 表示未启用 —— /feed 不下发配方，回灌时间也不更新。
+	// 这是安全默认：刷新是增强功能，缺能力时退化为纯读接口。
+	ingestState IngestStateRepo
+	recipes     RecipeProvider
+
+	// logger 用于记录旁路失败（刷新判定、进流等）。可为 nil。
+	logger *slog.Logger
+}
+
+// Logger 返回注入的日志器（可为 nil）。供 handler 记录旁路失败。
+func (s *Service) Logger() *slog.Logger { return s.logger }
+
+// WithLogger 注入日志器。
+func (s *Service) WithLogger(l *slog.Logger) *Service {
+	s.logger = l
+	return s
 }
 
 // New 构造 Service。

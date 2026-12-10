@@ -13,7 +13,9 @@ package app
 // 两个域各自定义错误，映射只在这一处，别处不重复翻译。
 
 import (
+	"context"
 	"errors"
+	"fmt"
 
 	"nongyu-backend-plus/internal/content/feed"
 	"nongyu-backend-plus/internal/school/secondclass"
@@ -55,4 +57,49 @@ func translateIngestErr(err error) error {
 	default:
 		return feed.ErrTicketInvalid
 	}
+}
+
+// feedRecipeProvider 把 secondclass 的配方能力适配成 feed.RecipeProvider。
+//
+// ## 为什么不让 feed 自己拼配方
+//
+// 配方是「二课平台的上游契约」（路径、参数、设备头、凭据位置）。
+// 那份知识属于 secondclass 域；feed 只负责「什么时候要刷新」，
+// 不负责「怎么抓」。
+//
+// ## 为什么不复用 cache_miss 的 handler
+//
+// cache_miss 是 HTTP 端点，内部有 gin.Context 依赖。
+// 这里直接调 Service 层，避免 feed 依赖 HTTP 细节。
+type feedRecipeProvider struct {
+	svc *secondclass.Service
+}
+
+var _ feed.RecipeProvider = (*feedRecipeProvider)(nil)
+
+// RecipeFor 返回 actList 的配方与回灌票据。
+//
+// 票据一次性、15 分钟有效（由 secondclass 侧决定），
+// feed 只透传给客户端。
+func (p *feedRecipeProvider) RecipeFor(ctx context.Context, dataType, userID string) (any, string, int, error) {
+	dt, ok := secondclass.ParseDataType(dataType)
+	if !ok {
+		return nil, "", 0, fmt.Errorf("feed: 未知的 dataType %q", dataType)
+	}
+
+	// 配方：与 cache_miss 下发的同一份。
+	// BuildRecipe 是纯函数，不触网、不依赖缓存状态。
+	recipe, ok := secondclass.RecipeFor(dt)
+	if !ok {
+		return nil, "", 0, fmt.Errorf("feed: dataType %q 没有配方", dataType)
+	}
+
+	// 票据：只给允许回灌的类型签。
+	token, ttl, err := p.svc.IssueIngestTicket(userID, dt)
+	if err != nil {
+		// 签票失败不影响下发配方：客户端仍能取数，只是不能回灌。
+		// 但那样刷新就没意义了，所以这里如实返回错误，由 feed 决定不下发。
+		return nil, "", 0, err
+	}
+	return recipe, token, ttl, nil
 }

@@ -470,16 +470,23 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 			if secondclassSvc.IngestEnabled() {
 				feedSvc = feedSvc.WithIngestTickets(
 					feedIngestVerifier{svc: secondclassSvc})
+				// 刷新能力：/feed 判定数据过期时下发配方 + 票据。
+				// 依赖票据机制已启用——否则签不出票，刷新等于无效。
+				feedSvc = feedSvc.
+					WithIngestState(feedstore.NewIngestStatePGRepo(pgPool, clock.Now)).
+					WithRecipes(&feedRecipeProvider{svc: secondclassSvc})
 			}
 			// 管理端核对：随机抽 + 人工确认（后端不出站）。
 			feedSvc = feedSvc.WithReview(feedstore.NewReviewPGRepo(pgPool))
+			feedSvc = feedSvc.WithLogger(logger)
 
 			feed.Register(engine, feedSvc)
 			feed.RegisterAffinity(engine, feedSvc)
 			feed.RegisterReview(engine, feedSvc)
 			logger.Info("内容流已装配：GET /feed + GET /feed/:id + POST /feed/secondclass/activities + 画像 4 条 + 核对 2 条",
 				"store", "postgres", "search_index", feedRepo.TrgmReady(),
-				"ingest_ticket", secondclassSvc.IngestEnabled())
+				"ingest_ticket", secondclassSvc.IngestEnabled(),
+				"refresh", feedSvc.HasRefresh())
 		}
 	} else {
 		feedSvc = feed.New(feed.NewMemoryRepo()).WithClock(clock.Now)
