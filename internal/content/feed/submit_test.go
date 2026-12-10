@@ -35,7 +35,7 @@ func realActivity() ActivityInput {
 		StartTime:     "2018-04-20 06:30:00.0",
 		EndTime:       "2018-04-22 18:00:00.0",
 		RealPeriod:    "0.00",
-		Status:        "已发学时",
+		StatusName:    "已发学时",
 	}
 }
 

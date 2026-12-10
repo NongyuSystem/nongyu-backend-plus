@@ -47,10 +47,13 @@ const maxActivitiesPerSubmit = 200
 //   - 时间原样传上游字符串（如 "2018-04-19 23:30:00.0"），由后端用
 //     ParseActTime 统一解析——这样「格式」这件事只有一个权威实现。
 type ActivityInput struct {
-	// UpstreamID 是上游 `id` 字段原值（字符串）。
+	// UpstreamID 是上游 `id` 字段原值。
 	//
-	// 不在客户端转 int64：转换规则（能否转、溢出怎么办）
-	// 属于领域知识，应由后端统一决定。
+	// **必须用字符串接收**：两个接口的 id 类型不一致——
+	//   - 老 getActivityByName：string（"100000532"）
+	//   - 新 getUserSchoolActList：int（100388982）
+	// 用 string 一处统一，客户端把数字转成字符串即可，
+	// 转换规则（能否转、溢出怎么办）留在后端一处实现。
 	UpstreamID string `json:"id"`
 
 	Title       string `json:"title"`
@@ -59,13 +62,52 @@ type ActivityInput struct {
 	Addr        string `json:"addr"`
 
 	// 时间字段：原样传上游字符串，后端统一解析。
-	SignupEndTime string `json:"signupEndTime"`
-	StartTime     string `json:"startTime"`
-	EndTime       string `json:"endTime"`
+	//
+	// 两个接口的格式不同（老带 .0 后缀、新不带），ParseActTime 两种都认。
+	SignupStartTime string `json:"signupStartTime"`
+	SignupEndTime   string `json:"signupEndTime"`
+	StartTime       string `json:"startTime"`
+	EndTime         string `json:"endTime"`
 
-	// RealPeriod 是学时分值，上游也是字符串（如 "0.50"）。
+	// RealPeriod 是学时分值，上游是字符串（如 "0.50"）。
+	//
+	// 注意：新接口的活动在结算前 realPeriod 恒为 "0.0"，
+	// 所以**赋分不能只靠这个字段**，还要从 description 提取细则。
 	RealPeriod string `json:"realPeriod"`
-	Status     string `json:"status"`
+
+	// StatusName 是中文状态（"报名中"/"进行中"/"待发学时"）。
+	//
+	// 新接口的 status 是数字码（"1204"），必须配 statusName 才有意义；
+	// 老接口的 status 直接是中文。两个都存会重复，这里统一用中文。
+	StatusName string `json:"statusName"`
+
+	// ── 以下为个性化推荐用的结构化字段（新接口独有）────────────
+	//
+	// 这些字段**必须原样来自上游**，不允许从正文正则猜：
+	// 猜错会污染推荐（比如把无关活动标成用户专业相关）。
+
+	// TypeName 是活动类型，上游闭集（实测 8 类）：
+	// 思想引领 / 文化艺术活动 / 德育（志愿公益）/ 学业成长类 /
+	// 劳动教育 / 文艺演出或讲座 / 体育活动（新）/ 创新创业类
+	TypeName string `json:"typeName"`
+
+	// TagNames 是自定义标签（上游是对象数组，客户端只传 name）。
+	TagNames []string `json:"tagNames"`
+
+	// AllowCollegeNames 是活动限定的学院范围（空表示不限）。
+	AllowCollegeNames []string `json:"allowCollegeNames"`
+	// AllowClassNames 是活动限定的年级/班级范围（空表示不限）。
+	//
+	// **实测值是年级而不是班级名**：真实数据里是
+	// `["2026","2025","2024","2023"]` 这种四位年份。
+	// 按「班级名」理解会误判（把年级当班级去做匹配）。
+	// 所以用这个字段做个性化推荐时，应按「年级」语义比较。
+	AllowClassNames []string `json:"allowClassNames"`
+
+	// GroupName 是活动所属部落/组织（如「草业科技学院」）。
+	GroupName string `json:"groupName"`
+	// GID 是部落 id，可用于后续按组织过滤。
+	GID string `json:"gid"`
 }
 
 // SubmitActivitiesResult 是回灌结果。
@@ -152,22 +194,73 @@ func (s *Service) submitOneActivity(ctx context.Context, a ActivityInput, res *S
 		expiresAt = &ts
 	}
 
+	// ── payload 组装 ────────────────────────────────────────
+	//
+	// payload 里放两类东西：
+	//   1. 结构化字段（原样来自上游，可靠）
+	//   2. 从正文提取的参与方式与联系人（尽力而为，可能缺）
 	extra := map[string]any{}
+
 	if v := strings.TrimSpace(a.Addr); v != "" {
 		extra["addr"] = v
 	}
 	if v := strings.TrimSpace(a.RealPeriod); v != "" {
 		extra["realPeriod"] = v
 	}
-	if v := strings.TrimSpace(a.Status); v != "" {
-		extra["status"] = v
+	// 状态用中文名：新接口 status 是数字码（"1204"），
+	// 只存码对客户端无意义。
+	if v := strings.TrimSpace(a.StatusName); v != "" {
+		extra["statusName"] = v
 	}
+
+	// ── 个性化推荐用的范围字段（只取结构化值，不猜）─────────
+	if v := strings.TrimSpace(a.TypeName); v != "" {
+		extra["typeName"] = v
+	}
+	if tags := cleanStrings(a.TagNames); len(tags) > 0 {
+		extra["tagNames"] = tags
+	}
+	if colleges := cleanStrings(a.AllowCollegeNames); len(colleges) > 0 {
+		extra["allowCollegeNames"] = colleges
+	}
+	if classes := cleanStrings(a.AllowClassNames); len(classes) > 0 {
+		extra["allowClassNames"] = classes
+	}
+	if v := strings.TrimSpace(a.GroupName); v != "" {
+		extra["groupName"] = v
+	}
+	if v := strings.TrimSpace(a.GID); v != "" {
+		extra["gid"] = v
+	}
+
+	// ── 从正文提取的参与方式与联系人 ────────────────────────
+	contact := ExtractContact(a.Description)
+	if len(contact.GroupNos) > 0 {
+		extra["groupNos"] = contact.GroupNos
+	}
+	if len(contact.QQs) > 0 {
+		extra["qqs"] = contact.QQs
+	}
+	if len(contact.Phones) > 0 {
+		extra["phones"] = contact.Phones
+	}
+	if len(contact.Names) > 0 {
+		extra["contactNames"] = contact.Names
+	}
+	// 赋分细则：realPeriod 在新接口里结算前恒为 0.0，
+	// 真正的赋分说明只在正文，所以单独存一份文本。
+	if contact.ScoreText != "" {
+		extra["scoreText"] = contact.ScoreText
+	}
+
+	// 摘要用去掉联系方式后的正文首段：避免把手机号放进列表页展示。
+	summary := summaryWithoutContact(a.Description, contact)
 
 	it, err := BuildItem(SourceInput{
 		SourceType:  SourceSecondclassPost,
 		SourceID:    sid,
 		Title:       title,
-		Summary:     firstRunes(a.Description, 120),
+		Summary:     summary,
 		CoverURL:    strings.TrimSpace(a.CoverURL),
 		PublishedAt: startAt,
 		StartAt:     startAt,

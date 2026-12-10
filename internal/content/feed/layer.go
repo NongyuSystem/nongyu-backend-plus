@@ -118,43 +118,55 @@ func ShouldShow(it *Item, now time.Time, hasKeyword bool) bool {
 
 // 上游时间格式（2026-12-10 用真实账号实测确认，不是推测）
 //
-// 实测样本（20/20 条一致）：
+// **两个接口的格式不同，必须都支持**：
 //
-//	"2018-04-19 23:30:00.0"
-//	"2018-04-20 10:20:00.0"
-//	"2018-11-15 14:00:00.0"
+//	老接口 getActivityByName（/query/solrAct/）：
+//	    "2018-04-19 23:30:00.0"      ← 21 字符，带 .0 后缀
+//	新接口 getUserSchoolActList / getActDetail（/act/actInfo/）：
+//	    "2026-12-10 10:00:00"        ← 19 字符，无后缀
 //
-// 形态：`YYYY-MM-DD HH:MM:SS.0`，**21 字符定长**，末尾固定 `.0`，
-// **不带时区**（校内系统，东八区语义）。
+// 两者都不带时区（校内系统，东八区语义）。
 //
-// 为什么只认这一个格式而不做「宽容多格式」：
-// 宽松匹配会让「格式变了」这件事被静默吞掉——解析出错误时刻比解析失败更糟，
+// 为什么只认这两种而不做「宽容多格式」：
+// 宽松匹配会让「格式又变了」这件事被静默吞掉——解析出错误时刻比解析失败更糟，
 // 因为错误时刻会被拿去判「是否已截止」，导致内容被误隐藏或误加速。
 // 宁可解析失败（该条不判层、不过滤），也不要猜。
-const actTimeLayout = "2006-01-02 15:04:05.0"
+var actTimeLayouts = []struct {
+	layout string
+	length int
+	// dotAt 是小数点应在的下标；-1 表示该格式没有小数点。
+	dotAt int
+}{
+	{"2006-01-02 15:04:05.0", 21, 19},
+	{"2006-01-02 15:04:05", 19, -1},
+}
 
-// ParseActTime 解析二课 actList 里的时间字段。
+// ParseActTime 解析二课接口里的时间字段，支持上述两种实测格式。
 //
-// 只接受实测确认的那一种格式。空值返回 (零值, false)，
-// 由调用方按「无此时间」处理（不判层、不过滤）。
+// 空值返回 (零值, false)，由调用方按「无此时间」处理（不判层、不过滤）。
 func ParseActTime(raw string) (time.Time, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" || s == "null" {
 		return time.Time{}, false
 	}
-	// 先卡长度与分隔符，再交给 ParseInLocation。
-	// 这样「格式漂移」会明确失败，而不是被 Go 的时间解析宽松接受。
-	if len(s) != len("2006-01-02 15:04:05.0") {
-		return time.Time{}, false
+
+	for _, f := range actTimeLayouts {
+		// 先卡长度与分隔符，再交给 ParseInLocation。
+		// 这样「格式漂移」会明确失败，而不是被 Go 的宽松解析接受。
+		if len(s) != f.length {
+			continue
+		}
+		if s[10] != ' ' {
+			continue
+		}
+		if f.dotAt >= 0 && s[f.dotAt] != '.' {
+			continue
+		}
+		if t, err := time.ParseInLocation(f.layout, s, time.Local); err == nil {
+			return t, true
+		}
 	}
-	if s[10] != ' ' || s[19] != '.' {
-		return time.Time{}, false
-	}
-	t, err := time.ParseInLocation(actTimeLayout, s, time.Local)
-	if err != nil {
-		return time.Time{}, false
-	}
-	return t, true
+	return time.Time{}, false
 }
 
 // DecayWeight 返回一条内容此刻的「活跃度权重」（0~1）。
