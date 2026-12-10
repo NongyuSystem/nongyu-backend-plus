@@ -220,12 +220,32 @@ func (s *Service) submitOneActivity(ctx context.Context, a ActivityInput, res *S
 	if tags := cleanStrings(a.TagNames); len(tags) > 0 {
 		extra["tagNames"] = tags
 	}
+
+	// 范围归一化。语义无法确定时（名单里混着行政处室）
+	// **跳过该条不入库**，而不是猜一个语义塞进去。
+	//
+	// 这是维护者明确要求的：宁可少一条数据，也不要让脏语义
+	// 流到推荐里——错误的推荐比没有推荐更糟。
+	scope, serr := NormalizeScope(a.AllowCollegeNames, a.AllowClassNames, KnownColleges())
+	if serr != nil {
+		return skip(fmt.Sprintf("id=%s 范围语义不明：%v（单位=%v）",
+			idStr, serr, a.AllowCollegeNames))
+	}
+
+	// 原始名单保留给排障与将来重算；scope 给消费方直接用，
+	// 避免每个消费方各写一遍语义判断。
 	if colleges := cleanStrings(a.AllowCollegeNames); len(colleges) > 0 {
 		extra["allowCollegeNames"] = colleges
 	}
 	if classes := cleanStrings(a.AllowClassNames); len(classes) > 0 {
 		extra["allowClassNames"] = classes
 	}
+	extra["scope"] = map[string]any{
+		"wholeSchool": scope.WholeSchool,
+		"colleges":    scope.Colleges,
+		"grades":      scope.Grades,
+	}
+
 	if v := strings.TrimSpace(a.GroupName); v != "" {
 		extra["groupName"] = v
 	}
