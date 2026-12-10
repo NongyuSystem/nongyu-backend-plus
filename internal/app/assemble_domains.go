@@ -30,6 +30,7 @@ import (
 	"nongyu-backend-plus/internal/content/post"
 	"nongyu-backend-plus/internal/content/post/store"
 	"nongyu-backend-plus/internal/extras/about"
+	"nongyu-backend-plus/internal/extras/publish"
 	"nongyu-backend-plus/internal/extras/release"
 	"nongyu-backend-plus/internal/extras/track"
 	"nongyu-backend-plus/internal/extras/weather"
@@ -591,6 +592,19 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		apikey.RegisterPublic(sessionGroup, amapKeySvc)
 		// 天气查询同样要求会话：挂在同一个 sessionGroup 上。
 		weather.RegisterSession(sessionGroup, weatherSvc)
+
+		// ── 发布产物下载（publish/ 前缀，只读）──────────────────────
+		//
+		// 取对象存储里 publish/ 前缀下的文件（如 publish/app-release.json）。
+		// 需要有效会话；前缀在 publish 包内写死，客户端读不到桶内其他目录。
+		if objectStore != nil {
+			publishSvc := publish.New(publish.Options{Store: objectStore})
+			publish.Register(sessionGroup, publishSvc)
+			logger.Info("发布产物下载已装配：GET /files/publish/{path}（需会话，仅 publish/ 前缀）")
+		} else {
+			logger.Warn("发布产物下载未挂载：对象存储未配置")
+		}
+
 		logger.Info("高德密钥池已装配：取用端点需会话；天气查询已挂载")
 	} else {
 		logger.Warn("高德密钥池取用端点未挂载：需要 AUTH_KEY 与身份域才能要求会话")
