@@ -311,8 +311,15 @@ func (s *Service) fetchPublicViaWebVPN(ctx context.Context, dt DataType) (FetchR
 	if err != nil {
 		return FetchResult{}, ErrFetchAccountUnavailable
 	}
+	// 与 publicCacheMiss 同一处理：公共类走全站共享的取数账号，
+	// 学校侧看到的是那一个账号，所以用固定 key 单独计数——按学号限流无意义。
+	if !s.allowOutbound(ctx, publicFetchAccountKey, "fetch_webvpn_public") {
+		return FetchResult{}, ErrOutboundThrottled
+	}
 	st, err := s.fetchST.IssueSTWithCredential(ctx, acct.CookieHeader)
 	if err != nil {
+		// 换票在本地失败 = 没真正出站，退还配额。
+		s.refundOutbound(publicFetchAccountKey)
 		_ = s.fetchAccounts.MarkFailure(ctx, acct.ID)
 		return FetchResult{}, fmt.Errorf("jiaowu: 公共取数账号换票失败")
 	}

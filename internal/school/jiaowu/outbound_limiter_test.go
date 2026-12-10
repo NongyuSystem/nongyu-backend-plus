@@ -154,7 +154,7 @@ func TestOutbound_EmptyKeyStillCountsGlobal(t *testing.T) {
 func TestOutbound_AllOutboundCallSitesAreGuarded(t *testing.T) {
 	files := map[string][]string{
 		"cachehandler.go": {"IssueSession(", "IssueSTWithCredential(", "runCASRedirects("},
-		"webvpn.go":       {"establishWebVPNSession("},
+		"webvpn.go":       {"establishWebVPNSession(", "IssueSTWithCredential(", "runCASRedirects("},
 		"service.go":      {"RefreshTGT("},
 	}
 
@@ -172,6 +172,74 @@ func TestOutbound_AllOutboundCallSitesAreGuarded(t *testing.T) {
 			if !strings.Contains(text, "allowOutbound(") {
 				t.Errorf("%s 里有出站调用 %s，但文件内没有 allowOutbound 限流检查", name, call)
 			}
+		}
+	}
+
+	// 更细的一条：webvpn.go 里的出站函数，必须每处都有保护。
+	// 只检查「文件里出现过 allowOutbound」不够——早期就是这样漏掉
+	// fetchPublicViaWebVPN 的（同文件里别处有保护，它没有）。
+	//
+	// 注意：保护可以在**函数内部**，也可以在**唯一调用方**里。
+	// webvpnCookiesForClient 属于后者（cachehandler.go 的 cacheMiss 在调用前
+	// 先 allowOutbound），所以不能只看函数体——那会误报。
+	src, err := os.ReadFile("webvpn.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+
+	// 这两个函数是**被唯一调用方保护**的，跳过函数体内检查。
+	guardedByCaller := map[string]bool{
+		"func (s *Service) webvpnCookiesForClient": true,
+	}
+
+	for _, fn := range []string{
+		"func (s *Service) webvpnCookiesForClient",
+		"func (s *Service) FetchViaWebVPN",
+		"func (s *Service) fetchPublicViaWebVPN",
+	} {
+		idx := strings.Index(text, fn)
+		if idx < 0 {
+			continue
+		}
+		rest := text[idx:]
+		if end := strings.Index(rest[1:], "\nfunc "); end >= 0 {
+			rest = rest[:end+1]
+		}
+		if strings.Contains(rest, "allowOutbound(") {
+			continue
+		}
+		if guardedByCaller[fn] {
+			continue
+		}
+		t.Errorf("%s 内有出站调用但缺少 allowOutbound 保护", fn)
+	}
+}
+
+// 反向确认：被标记为「调用方保护」的函数，其调用方真的做了限流检查。
+//
+// 否则 guardedByCaller 就成了一个可以随便加的免检名单。
+func TestOutbound_CallerGuardedFunctionsAreActuallyGuarded(t *testing.T) {
+	callers := map[string]string{
+		"webvpnCookiesForClient(": "cachehandler.go",
+	}
+	for call, callerFile := range callers {
+		src, err := os.ReadFile(callerFile)
+		if err != nil {
+			t.Fatalf("读取 %s 失败：%v", callerFile, err)
+		}
+		text := string(src)
+		idx := strings.Index(text, "s."+call)
+		if idx < 0 {
+			continue
+		}
+		// 调用点往前找 allowOutbound，且中间不能隔着另一个顶格 func。
+		before := text[:idx]
+		if lastFunc := strings.LastIndex(before, "\nfunc "); lastFunc >= 0 {
+			before = before[lastFunc:]
+		}
+		if !strings.Contains(before, "allowOutbound(") {
+			t.Errorf("%s 的调用方 %s 在调用前没有 allowOutbound 限流检查", call, callerFile)
 		}
 	}
 }
