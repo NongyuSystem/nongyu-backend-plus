@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"nongyu-backend-plus/internal/apperr"
+	"nongyu-backend-plus/internal/content"
 	"nongyu-backend-plus/internal/content/post"
 )
 
@@ -61,6 +62,9 @@ func (r *PostMemoryRepo) Create(_ context.Context, p *post.Post) error {
 	if p.PublishedAt.IsZero() {
 		p.PublishedAt = now
 	}
+	if p.HotScore == 0 {
+		recomputeHotScore(p, now)
+	}
 	p.CreatedAt, p.UpdatedAt = now, now
 	r.posts[p.ID] = clonePost(p)
 	return nil
@@ -77,10 +81,18 @@ func (r *PostMemoryRepo) Update(_ context.Context, p *post.Post) error {
 	cp := clonePost(p)
 	cp.CreatedAt = old.CreatedAt
 	cp.UpdatedAt = r.nowFn()
+	// 互动计数与热度分由互动/定时重算路径维护，Update 不覆盖。
+	cp.ClickCount = old.ClickCount
+	cp.LikeCount = old.LikeCount
+	cp.FavoriteCount = old.FavoriteCount
+	cp.ReplyCount = old.ReplyCount
+	cp.HotScore = old.HotScore
 	r.posts[p.ID] = cp
 	// **回写到入参**：调用方（服务层）随后会把 p 直接当响应返回，
 	// 只更新副本会让客户端拿到旧 updatedAt，看起来像「保存没生效」。
 	p.CreatedAt, p.UpdatedAt = cp.CreatedAt, cp.UpdatedAt
+	p.ClickCount, p.LikeCount = cp.ClickCount, cp.LikeCount
+	p.FavoriteCount, p.ReplyCount, p.HotScore = cp.FavoriteCount, cp.ReplyCount, cp.HotScore
 	return nil
 }
 
@@ -224,6 +236,76 @@ func (r *PostMemoryRepo) ListAll(_ context.Context, after post.PageCursor, limit
 	return out, nil
 }
 
+// ListHot 实现 post.Repo（按 hotScore DESC, publishedAt DESC, id DESC）。
+func (r *PostMemoryRepo) ListHot(_ context.Context, board post.Board, after post.HotCursor, limit int) ([]*post.Post, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	out := make([]*post.Post, 0, len(r.posts))
+	for _, p := range r.posts {
+		if p.DeletedAt != nil {
+			continue
+		}
+		if board != "" && p.Board != board {
+			continue
+		}
+		if !post.AfterHotCursor(p, after) {
+			continue
+		}
+		out = append(out, clonePost(p))
+	}
+	sort.SliceStable(out, func(i, j int) bool { return post.LessForHotOrder(out[i], out[j]) })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// IncrementClick 实现 post.Repo：未软删行 click_count+1 并刷新 hot_score。
+func (r *PostMemoryRepo) IncrementClick(_ context.Context, id int64, now time.Time) (*post.Post, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.posts[id]
+	if !ok || p.DeletedAt != nil {
+		return nil, apperr.Errorf(apperr.CodeNotFound, "帖子不存在")
+	}
+	if now.IsZero() {
+		now = r.nowFn()
+	}
+	p.ClickCount++
+	recomputeHotScore(p, now)
+	return clonePost(p), nil
+}
+
+// RecomputeHotScores 实现 post.Repo：重算窗口内未删帖的 hot_score。
+func (r *PostMemoryRepo) RecomputeHotScores(_ context.Context, now time.Time, window time.Duration) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if now.IsZero() {
+		now = r.nowFn()
+	}
+	var cutoff time.Time
+	if window > 0 {
+		cutoff = now.Add(-window)
+	}
+	var updated int64
+	for _, p := range r.posts {
+		if p.DeletedAt != nil {
+			continue
+		}
+		if window > 0 && p.PublishedAt.Before(cutoff) {
+			continue
+		}
+		recomputeHotScore(p, now)
+		updated++
+	}
+	return updated, nil
+}
+
+func recomputeHotScore(p *post.Post, now time.Time) {
+	p.HotScore = content.HotScore(p.Metrics(), now.Sub(p.PublishedAt), content.DefaultPostPrior)
+}
+
 // MarkDeleted 实现 post.Repo。
 func (r *PostMemoryRepo) MarkDeleted(_ context.Context, id int64, at time.Time) error {
 	r.mu.Lock()
@@ -247,10 +329,15 @@ func (r *PostMemoryRepo) CreateReply(_ context.Context, rp *post.Reply) error {
 	defer r.mu.Unlock()
 	r.seqReply++
 	rp.ID = r.seqReply
+	now := r.nowFn()
 	if rp.PublishedAt.IsZero() {
-		rp.PublishedAt = r.nowFn()
+		rp.PublishedAt = now
 	}
 	r.replies[rp.ID] = cloneReply(rp)
+	if p, ok := r.posts[rp.PostID]; ok && p.DeletedAt == nil {
+		p.ReplyCount++
+		recomputeHotScore(p, now)
+	}
 	return nil
 }
 
@@ -300,6 +387,16 @@ func (r *PostMemoryRepo) MarkReplyDeleted(_ context.Context, id int64, at time.T
 	if rp.DeletedAt == nil {
 		t := at
 		rp.DeletedAt = &t
+		if p, ok := r.posts[rp.PostID]; ok && p.DeletedAt == nil {
+			if p.ReplyCount > 0 {
+				p.ReplyCount--
+			}
+			now := at
+			if now.IsZero() {
+				now = r.nowFn()
+			}
+			recomputeHotScore(p, now)
+		}
 	}
 	return nil
 }
@@ -327,6 +424,17 @@ func (r *PostMemoryRepo) AddReaction(_ context.Context, rn *post.Reaction) (bool
 	}
 	cp := *rn
 	r.reaction[key] = &cp
+	if rn.TargetType == post.TargetPost {
+		if p, ok := r.posts[rn.TargetID]; ok && p.DeletedAt == nil {
+			switch rn.Kind {
+			case post.ReactionLike:
+				p.LikeCount++
+			case post.ReactionFavorite:
+				p.FavoriteCount++
+			}
+			recomputeHotScore(p, r.nowFn())
+		}
+	}
 	return true, nil
 }
 
@@ -339,6 +447,21 @@ func (r *PostMemoryRepo) RemoveReaction(_ context.Context, tt post.TargetType, t
 		return false, nil
 	}
 	delete(r.reaction, key)
+	if tt == post.TargetPost {
+		if p, ok := r.posts[targetID]; ok && p.DeletedAt == nil {
+			switch rt {
+			case post.ReactionLike:
+				if p.LikeCount > 0 {
+					p.LikeCount--
+				}
+			case post.ReactionFavorite:
+				if p.FavoriteCount > 0 {
+					p.FavoriteCount--
+				}
+			}
+			recomputeHotScore(p, r.nowFn())
+		}
+	}
 	return true, nil
 }
 

@@ -68,15 +68,17 @@ type domainDeps struct {
 	renewDone   <-chan struct{}
 	flushDone   <-chan struct{}
 	// persistPurgeDone 是缓存持久层清理循环的结束信号（未启用持久层时为 nil）。
-	persistPurgeDone   <-chan struct{}
-	cancelPersistPurge context.CancelFunc
-	notifier           *notify.Notifier
-	trackSvc           *track.Service
-	weatherDone        <-chan struct{}
-	chatHub            *chat.Hub
-	chatHubCancel      context.CancelFunc
-	chatHubDone        <-chan struct{}
-	closeChatBus       func() error
+	persistPurgeDone    <-chan struct{}
+	cancelPersistPurge  context.CancelFunc
+	notifier            *notify.Notifier
+	trackSvc            *track.Service
+	weatherDone         <-chan struct{}
+	chatHub             *chat.Hub
+	chatHubCancel       context.CancelFunc
+	chatHubDone         <-chan struct{}
+	closeChatBus        func() error
+	cancelRankRecompute context.CancelFunc
+	rankRecomputeDone   <-chan struct{}
 }
 
 // buildDomains 构造并注册全部业务域路由。
@@ -552,6 +554,7 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		detailRules = store.NewSeedDetailRules()
 	}
 
+	clickDedup := newClickDedup(infra.cache, clock)
 	postSvc := post.New(post.Options{
 		Repo:        repos.Posts,
 		Clock:       clock,
@@ -559,6 +562,7 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		Cache:       postCacheOpt,
 		Logger:      logger,
 		DetailRules: detailRules,
+		ClickDedup:  clickDedup,
 	})
 	post.RegisterPublic(engine, postSvc, currentUserIDOf)
 	post.RegisterSession(engine, postSvc, currentUserIDOf)
@@ -584,6 +588,7 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		announcementSvc.SetFeedHook(feedAnnouncementAdapter{svc: feedSvc, logger: logger})
 		logger.Info("内容流写侧已接上：帖子发布/删除 + 公告发布/撤回")
 	}
+	wireContentRanking(feedSvc, postSvc, clickDedup, &d, logger)
 
 	// 皮肤包上传 / 下载服务（issue #53 / ADR-0003、0004、0006）。
 	//

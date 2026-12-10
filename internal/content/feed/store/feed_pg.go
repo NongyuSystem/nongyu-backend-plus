@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"nongyu-backend-plus/internal/content"
 	"nongyu-backend-plus/internal/content/feed"
 )
 
@@ -75,8 +76,9 @@ INSERT INTO feed_items (
     source_type, source_id, title, summary, cover_url,
     feed_at, pinned, expires_at, signup_end_at, search_text, payload,
     created_at, updated_at,
-    first_submitted_by, first_submitted_via
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13,$14)
+    first_submitted_by, first_submitted_via,
+    click_count, like_count, favorite_count, reply_count, hot_score
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13,$14,$15,$16,$17,$18,$19)
 ON CONFLICT (source_type, source_id) DO UPDATE SET
     title         = EXCLUDED.title,
     summary       = EXCLUDED.summary,
@@ -93,13 +95,25 @@ ON CONFLICT (source_type, source_id) DO UPDATE SET
     --
     -- first_submitted_by / via 也不在 SET 列表里：它们记录「谁最先弄进来的」，
     -- 后一次同步覆盖会抹掉溯源信息。新行由 INSERT 填，已有行保持首次的值。
-RETURNING id`
+    --
+    -- click_count / like_count / favorite_count / reply_count / hot_score 同样
+    -- 不在 SET 列表里：源对象编辑内容时不应清空已积累的互动计数与热度分。
+RETURNING id, hot_score`
 
 	payload := it.Payload
 	if len(payload) == 0 {
 		payload = []byte("{}")
 	}
 	now := r.nowFn()
+	hotScore := it.HotScore
+	if hotScore == 0 {
+		hotScore = content.HotScore(content.Metrics{
+			Clicks:    it.ClickCount,
+			Likes:     it.LikeCount,
+			Replies:   it.ReplyCount,
+			Favorites: it.FavoriteCount,
+		}, now.Sub(it.FeedAt), feed.SourcePrior(it.SourceType))
+	}
 	var submitter any
 	if it.FirstSubmittedBy > 0 {
 		submitter = it.FirstSubmittedBy
@@ -112,7 +126,8 @@ RETURNING id`
 		string(it.SourceType), it.SourceID, it.Title, it.Summary, it.CoverURL,
 		it.FeedAt, it.Pinned, it.ExpiresAt, it.SignupEndAt, it.SearchText, payload,
 		now, submitter, via,
-	).Scan(&it.ID)
+		it.ClickCount, it.LikeCount, it.FavoriteCount, it.ReplyCount, hotScore,
+	).Scan(&it.ID, &it.HotScore)
 	if err != nil {
 		return fmt.Errorf("feed: upsert 失败：%w", err)
 	}
@@ -147,6 +162,15 @@ func (r *FeedPGRepo) InsertOnly(ctx context.Context, it *feed.Item) (bool, int, 
 		payload = []byte("{}")
 	}
 	now := r.nowFn()
+	hotScore := it.HotScore
+	if hotScore == 0 {
+		hotScore = content.HotScore(content.Metrics{
+			Clicks:    it.ClickCount,
+			Likes:     it.LikeCount,
+			Replies:   it.ReplyCount,
+			Favorites: it.FavoriteCount,
+		}, now.Sub(it.FeedAt), feed.SourcePrior(it.SourceType))
+	}
 
 	// via 为空时落 NULL（历史/未知来源），不要写成空字符串——
 	// 空串会让「未知」与「管理端」这类语义混在一起。
@@ -169,10 +193,11 @@ WITH ins AS (
         source_type, source_id, title, summary, cover_url,
         feed_at, pinned, expires_at, signup_end_at, search_text, payload,
         created_at, updated_at,
-        first_submitted_by, first_submitted_via, review_status
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13,$14,$15)
+        first_submitted_by, first_submitted_via, review_status,
+        click_count, like_count, favorite_count, reply_count, hot_score
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13,$14,$15,$16,$17,$18,$19,$20)
     ON CONFLICT (source_type, source_id) DO NOTHING
-    RETURNING id, conflict_count, true AS was_inserted
+    RETURNING id, conflict_count, hot_score, true AS was_inserted
 ), upd AS (
     UPDATE feed_items SET
         conflict_count = conflict_count + 1,
@@ -182,28 +207,31 @@ WITH ins AS (
         updated_at = $12
     WHERE source_type = $1 AND source_id = $2
       AND NOT EXISTS (SELECT 1 FROM ins)
-    RETURNING id, conflict_count, false AS was_inserted
+    RETURNING id, conflict_count, hot_score, false AS was_inserted
 )
-SELECT id, conflict_count, was_inserted FROM ins
+SELECT id, conflict_count, hot_score, was_inserted FROM ins
 UNION ALL
-SELECT id, conflict_count, was_inserted FROM upd`
+SELECT id, conflict_count, hot_score, was_inserted FROM upd`
 
 	var (
 		id          int64
 		confN       int
+		storedScore float64
 		wasInserted bool
 	)
 	err := r.pool.QueryRow(ctx, q,
 		string(it.SourceType), it.SourceID, it.Title, it.Summary, it.CoverURL,
 		it.FeedAt, it.Pinned, it.ExpiresAt, it.SignupEndAt, it.SearchText, payload,
 		now, submitter, via, review,
-	).Scan(&id, &confN, &wasInserted)
+		it.ClickCount, it.LikeCount, it.FavoriteCount, it.ReplyCount, hotScore,
+	).Scan(&id, &confN, &storedScore, &wasInserted)
 	if err != nil {
 		return false, 0, fmt.Errorf("feed: insert-only 失败：%w", err)
 	}
 
 	it.ID = id
 	it.ConflictCount = confN
+	it.HotScore = storedScore
 	return wasInserted, confN, nil
 }
 
@@ -346,6 +374,7 @@ func (r *FeedPGRepo) List(ctx context.Context, q feed.Query, after feed.Cursor, 
 WITH base AS (
     SELECT id, source_type, source_id, title, summary, cover_url,
            feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+           click_count, like_count, favorite_count, reply_count, hot_score,
            (source_type = 'ad') AS sponsored
     FROM feed_items
     WHERE %s
@@ -353,7 +382,8 @@ WITH base AS (
     SELECT *, (%s) AS layer FROM base
 )
 SELECT id, source_type, source_id, title, summary, cover_url,
-       feed_at, pinned, expires_at, signup_end_at, search_text, payload, sponsored
+       feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+       click_count, like_count, favorite_count, reply_count, hot_score, sponsored
 FROM ranked
 WHERE %s
 ORDER BY layer ASC, feed_at DESC, id DESC
@@ -373,6 +403,7 @@ LIMIT $%d`, strings.Join(conds, " AND "), layerSQL, outerWhere, limitIdx)
 			&it.ID, &st, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
 			&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupEndAt,
 			&it.SearchText, &it.Payload,
+			&it.ClickCount, &it.LikeCount, &it.FavoriteCount, &it.ReplyCount, &it.HotScore,
 			&it.Sponsored,
 		); err != nil {
 			return nil, false, fmt.Errorf("feed: 扫描行失败：%w", err)
@@ -391,11 +422,142 @@ LIMIT $%d`, strings.Join(conds, " AND "), layerSQL, outerWhere, limitIdx)
 	return out, hasMore, nil
 }
 
+// ListHot 按热度取一页（LayerNormal 内按 hot_score DESC, feed_at DESC, id DESC，其余层按 feed_at DESC, id DESC）。
+func (r *FeedPGRepo) ListHot(ctx context.Context, q feed.Query, after feed.HotCursor, limit int) ([]*feed.Item, bool, error) {
+	if limit <= 0 {
+		return nil, false, nil
+	}
+
+	var (
+		conds []string
+		args  []any
+	)
+	now := r.nowFn()
+	args = append(args, now)
+	nowIdx := len(args)
+
+	conds = append(conds, "deleted_at IS NULL")
+	hasKeyword := strings.TrimSpace(q.Keyword) != ""
+	if !hasKeyword {
+		conds = append(conds, fmt.Sprintf("(expires_at IS NULL OR expires_at > $%d)", nowIdx))
+		conds = append(conds, fmt.Sprintf(`NOT (
+            source_type = 'secondclass_post'
+            AND signup_end_at IS NOT NULL
+            AND signup_end_at < $%d - interval '24 hours'
+        )`, nowIdx))
+	}
+	if q.Source != "" {
+		args = append(args, string(q.Source))
+		conds = append(conds, fmt.Sprintf("source_type = $%d", len(args)))
+	}
+	if q.Pinned != nil {
+		args = append(args, *q.Pinned)
+		conds = append(conds, fmt.Sprintf("pinned = $%d", len(args)))
+	}
+	if !q.From.IsZero() {
+		args = append(args, q.From)
+		conds = append(conds, fmt.Sprintf("feed_at >= $%d", len(args)))
+	}
+	if !q.To.IsZero() {
+		args = append(args, q.To)
+		conds = append(conds, fmt.Sprintf("feed_at <= $%d", len(args)))
+	}
+	if kw := strings.TrimSpace(q.Keyword); kw != "" {
+		args = append(args, "%"+escapeLike(kw)+"%")
+		conds = append(conds, fmt.Sprintf("search_text ILIKE $%d", len(args)))
+	}
+
+	var cursorCond string
+	if !after.Zero() {
+		afterScore := 0.0
+		if after.Layer == int(feed.LayerNormal) {
+			afterScore = after.HotScore
+		}
+		args = append(args, after.Layer)
+		l := len(args)
+		args = append(args, afterScore)
+		s := len(args)
+		args = append(args, after.FeedAt)
+		t := len(args)
+		args = append(args, after.ID)
+		i := len(args)
+		cursorCond = fmt.Sprintf(
+			`(layer > $%d
+              OR (layer = $%d AND sort_score < $%d)
+              OR (layer = $%d AND sort_score = $%d AND feed_at < $%d)
+              OR (layer = $%d AND sort_score = $%d AND feed_at = $%d AND id < $%d))`,
+			l, l, s, l, s, t, l, s, t, i)
+	}
+
+	args = append(args, limit+1)
+	limitIdx := len(args)
+
+	layerSQL := strings.ReplaceAll(layerExpr, "$NOW", fmt.Sprintf("$%d", nowIdx))
+	outerWhere := "TRUE"
+	if cursorCond != "" {
+		outerWhere = cursorCond
+	}
+
+	query := fmt.Sprintf(`
+WITH base AS (
+    SELECT id, source_type, source_id, title, summary, cover_url,
+           feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+           click_count, like_count, favorite_count, reply_count, hot_score,
+           (source_type = 'ad') AS sponsored
+    FROM feed_items
+    WHERE %s
+), ranked AS (
+    SELECT *, (%s) AS layer FROM base
+), scored AS (
+    SELECT *, CASE WHEN layer = 2 THEN hot_score ELSE 0::double precision END AS sort_score FROM ranked
+)
+SELECT id, source_type, source_id, title, summary, cover_url,
+       feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+       click_count, like_count, favorite_count, reply_count, hot_score, sponsored
+FROM scored
+WHERE %s
+ORDER BY layer ASC, sort_score DESC, feed_at DESC, id DESC
+LIMIT $%d`, strings.Join(conds, " AND "), layerSQL, outerWhere, limitIdx)
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, false, fmt.Errorf("feed: 热度查询失败：%w", err)
+	}
+	defer rows.Close()
+
+	var out []*feed.Item
+	for rows.Next() {
+		var it feed.Item
+		var st string
+		if err := rows.Scan(
+			&it.ID, &st, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
+			&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupEndAt,
+			&it.SearchText, &it.Payload,
+			&it.ClickCount, &it.LikeCount, &it.FavoriteCount, &it.ReplyCount, &it.HotScore,
+			&it.Sponsored,
+		); err != nil {
+			return nil, false, fmt.Errorf("feed: 扫描热度行失败：%w", err)
+		}
+		it.SourceType = feed.SourceType(st)
+		out = append(out, &it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("feed: 遍历热度行失败：%w", err)
+	}
+
+	hasMore := len(out) > limit
+	if hasMore {
+		out = out[:limit]
+	}
+	return out, hasMore, nil
+}
+
 // FindByID 取单条（含软删）。
 func (r *FeedPGRepo) FindByID(ctx context.Context, id int64) (*feed.Item, error) {
 	const q = `
 SELECT id, source_type, source_id, title, summary, cover_url,
        feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+       click_count, like_count, favorite_count, reply_count, hot_score,
        (source_type = 'ad') AS sponsored
 FROM feed_items WHERE id = $1`
 
@@ -405,6 +567,7 @@ FROM feed_items WHERE id = $1`
 		&it.ID, &st, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
 		&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupEndAt,
 		&it.SearchText, &it.Payload,
+		&it.ClickCount, &it.LikeCount, &it.FavoriteCount, &it.ReplyCount, &it.HotScore,
 		&it.Sponsored,
 	)
 	if err != nil {
@@ -424,6 +587,7 @@ func (r *FeedPGRepo) FindBySource(ctx context.Context, st feed.SourceType, sourc
 	const q = `
 SELECT id, source_type, source_id, title, summary, cover_url,
        feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+       click_count, like_count, favorite_count, reply_count, hot_score,
        (source_type = 'ad') AS sponsored
 FROM feed_items WHERE source_type = $1 AND source_id = $2 AND deleted_at IS NULL`
 
@@ -433,6 +597,7 @@ FROM feed_items WHERE source_type = $1 AND source_id = $2 AND deleted_at IS NULL
 		&it.ID, &src, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
 		&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupEndAt,
 		&it.SearchText, &it.Payload,
+		&it.ClickCount, &it.LikeCount, &it.FavoriteCount, &it.ReplyCount, &it.HotScore,
 		&it.Sponsored,
 	)
 	if err != nil {
@@ -463,6 +628,112 @@ WHERE source_type = $1 AND source_id = $2 AND deleted_at IS NULL`
 		return fmt.Errorf("feed: 按来源软删失败：%w", err)
 	}
 	return nil
+}
+
+// sourcePriorSQL 与 feed.SourcePrior 及 migrations/0027_content_ranking.sql 逐字一致。
+const sourcePriorSQL = `CASE source_type
+    WHEN 'activity'         THEN 1.2
+    WHEN 'secondclass_post' THEN 1.2
+    WHEN 'announcement'     THEN 1.0
+    WHEN 'post'             THEN 0.9
+    WHEN 'ad'               THEN 0.2
+    ELSE 1.0
+END`
+
+// UpdateMetricsBySource 按来源同步四维互动计数并重算 hot_score；不存在返回 nil（幂等）。
+func (r *FeedPGRepo) UpdateMetricsBySource(ctx context.Context, st feed.SourceType, sourceID int64, m content.Metrics, now time.Time) error {
+	clicks := max(m.Clicks, 0)
+	likes := max(m.Likes, 0)
+	favorites := max(m.Favorites, 0)
+	replies := max(m.Replies, 0)
+
+	const q = `
+UPDATE feed_items
+SET click_count    = $3,
+    like_count     = $4,
+    favorite_count = $5,
+    reply_count    = $6,
+    hot_score      = (
+        ln(1 + GREATEST($3::int, 0)) * 1.0 +
+        ln(1 + GREATEST($4::int, 0)) * 2.0 +
+        ln(1 + GREATEST($6::int, 0)) * 3.0 +
+        ln(1 + GREATEST($5::int, 0)) * 4.0 +
+        $7::double precision
+    ) / power(GREATEST(EXTRACT(EPOCH FROM ($8::timestamptz - feed_at)) / 3600.0, 0) + 2.0, 1.5),
+    updated_at     = $8
+WHERE source_type = $1 AND source_id = $2 AND deleted_at IS NULL`
+
+	if _, err := r.pool.Exec(ctx, q,
+		string(st), sourceID, clicks, likes, favorites, replies, feed.SourcePrior(st), now,
+	); err != nil {
+		return fmt.Errorf("feed: 同步互动计数失败：%w", err)
+	}
+	return nil
+}
+
+// IncrementClick 对未删行 click_count + 1 并重算 hot_score，返回更新后的条目。
+func (r *FeedPGRepo) IncrementClick(ctx context.Context, id int64, now time.Time) (*feed.Item, error) {
+	const q = `
+UPDATE feed_items
+SET click_count = click_count + 1,
+    hot_score   = (
+        ln(1 + GREATEST(click_count + 1, 0)) * 1.0 +
+        ln(1 + GREATEST(like_count, 0)) * 2.0 +
+        ln(1 + GREATEST(reply_count, 0)) * 3.0 +
+        ln(1 + GREATEST(favorite_count, 0)) * 4.0 +
+        ` + sourcePriorSQL + `
+    ) / power(GREATEST(EXTRACT(EPOCH FROM ($2::timestamptz - feed_at)) / 3600.0, 0) + 2.0, 1.5),
+    updated_at  = $2
+WHERE id = $1 AND deleted_at IS NULL
+RETURNING id, source_type, source_id, title, summary, cover_url,
+          feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+          click_count, like_count, favorite_count, reply_count, hot_score,
+          (source_type = 'ad') AS sponsored`
+
+	var it feed.Item
+	var st string
+	err := r.pool.QueryRow(ctx, q, id, now).Scan(
+		&it.ID, &st, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
+		&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupEndAt,
+		&it.SearchText, &it.Payload,
+		&it.ClickCount, &it.LikeCount, &it.FavoriteCount, &it.ReplyCount, &it.HotScore,
+		&it.Sponsored,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, feed.ErrNotFound
+		}
+		return nil, fmt.Errorf("feed: 累加点击失败：%w", err)
+	}
+	it.SourceType = feed.SourceType(st)
+	return &it, nil
+}
+
+// RecomputeHotScores 批量重算 feed_at >= now - window 的未删行 hot_score。
+func (r *FeedPGRepo) RecomputeHotScores(ctx context.Context, now time.Time, window time.Duration) (int64, error) {
+	const baseSQL = `
+UPDATE feed_items
+SET hot_score = (
+    ln(1 + GREATEST(click_count, 0)) * 1.0 +
+    ln(1 + GREATEST(like_count, 0)) * 2.0 +
+    ln(1 + GREATEST(reply_count, 0)) * 3.0 +
+    ln(1 + GREATEST(favorite_count, 0)) * 4.0 +
+    ` + sourcePriorSQL + `
+) / power(GREATEST(EXTRACT(EPOCH FROM ($1::timestamptz - feed_at)) / 3600.0, 0) + 2.0, 1.5)
+WHERE deleted_at IS NULL`
+
+	if window > 0 {
+		tag, err := r.pool.Exec(ctx, baseSQL+` AND feed_at >= $2`, now, now.Add(-window))
+		if err != nil {
+			return 0, fmt.Errorf("feed: 批量重算热度失败：%w", err)
+		}
+		return tag.RowsAffected(), nil
+	}
+	tag, err := r.pool.Exec(ctx, baseSQL, now)
+	if err != nil {
+		return 0, fmt.Errorf("feed: 批量重算热度失败：%w", err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // escapeLike 转义 LIKE 的通配符。

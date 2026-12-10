@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -34,7 +35,17 @@ type Options struct {
 	// 没有规则就无法校验形状，放行等于让 detail 变成任意 JSON 垃圾场。
 	// 不配置它的唯一合理场景是「完全不用结构化类型」的部署。
 	DetailRules DetailRuleRepo
+	// ClickDedup 可选：点击防刷窄接口；为 nil 时不拦截。
+	ClickDedup ClickDedup
 }
+
+// ClickDedup 是点击防刷的窄接口（例如基于 Redis SETNX + TTL）。
+// 为 nil 时不拦截点击。
+type ClickDedup interface {
+	AllowClick(ctx context.Context, key string, ttl time.Duration) bool
+}
+
+const clickDedupTTL = 10 * time.Minute
 
 // Cache 是帖子域需要的缓存能力。
 //
@@ -55,12 +66,15 @@ type Service struct {
 	// 用钩子而不是让帖子域 import feed：与 notify 同一条架构约束
 	// （业务域之间不互相 import，由装配层编排）。
 	feedHook FeedHook
+	// feedMetricsHook 是「内容流互动计数同步」的窄钩子（装配层注入，可为 nil）。
+	feedMetricsHook FeedMetricsHook
 
 	repo        Repo
 	clock       platform.Clock
 	store       platform.ObjectStore
 	cache       Cache
 	detailRules DetailRuleRepo
+	clickDedup  ClickDedup
 	presignTTL  time.Duration
 	logger      *slog.Logger
 
@@ -92,6 +106,7 @@ func New(opts Options) *Service {
 		repo: opts.Repo, clock: opts.Clock, store: opts.ObjectStore,
 		cache: opts.Cache, presignTTL: opts.PresignTTL, logger: opts.Logger,
 		detailRules: opts.DetailRules,
+		clickDedup:  opts.ClickDedup,
 		ownership:   NewAttachmentOwnership(),
 	}
 }
@@ -147,6 +162,11 @@ func listCacheKey(board Board, authorID, epoch int64, after PageCursor, limit in
 		board, authorID, epoch, after.PublishedAt.UnixNano(), after.ID, limit)
 }
 
+func hotListCacheKey(board Board, epoch int64, after HotCursor, limit int) string {
+	return fmt.Sprintf("post:hot:%s:%d:%d:%d:%d:%d",
+		board, epoch, math.Float64bits(after.HotScore), after.PublishedAt.UnixNano(), after.ID, limit)
+}
+
 func detailCacheKey(id int64) string { return fmt.Sprintf("post:detail:%d", id) }
 
 func (s *Service) boardEpoch(board Board) int64 {
@@ -163,6 +183,17 @@ func (s *Service) boardEpoch(board Board) int64 {
 func (s *Service) invalidateBoard(board Board) {
 	v, _ := s.listEpoch.LoadOrStore(board, &atomic.Int64{})
 	v.(*atomic.Int64).Add(1)
+	if board != "" {
+		all, _ := s.listEpoch.LoadOrStore(Board(""), &atomic.Int64{})
+		all.(*atomic.Int64).Add(1)
+	}
+}
+
+func (s *Service) invalidateAllBoards() {
+	s.listEpoch.Range(func(_, v any) bool {
+		v.(*atomic.Int64).Add(1)
+		return true
+	})
 }
 
 func (s *Service) invalidateDetail(ctx context.Context, id int64) {
@@ -197,6 +228,12 @@ type UpdateInput struct {
 type ListResult struct {
 	Items []*Post
 	Next  *PageCursor
+}
+
+// HotListResult 是按热度排序的一次列表返回。
+type HotListResult struct {
+	Items []*Post
+	Next  *HotCursor
 }
 
 // Detail 是一条帖子的详情（服务层产物，附件 URL 已按短 TTL 现签）。
@@ -502,8 +539,10 @@ func (s *Service) AddReply(ctx context.Context, actorID, postID int64, body stri
 	if err := s.repo.CreateReply(ctx, r); err != nil {
 		return nil, err
 	}
-	// 留言改变了详情里的回复列表，但 per-user 反应状态不缓存，无需动 board 列表。
+	// 留言改变了详情里的回复列表、replyCount 与热度排序。
 	s.invalidateDetail(ctx, postID)
+	s.invalidateBoard(p.Board)
+	s.syncFeedMetrics(ctx, postID)
 
 	// 通知派生（旁路）：帖子被回复 → 收件人是帖主。
 	// 必须在业务写入成功**之后**触发；钩子内部非阻塞，失败不影响本次返回。
@@ -569,6 +608,10 @@ func (s *Service) react(ctx context.Context, actorID int64, targetType string, t
 		if err != nil {
 			return err
 		}
+		if created && tt == TargetPost {
+			s.invalidateDetail(ctx, targetID)
+			s.afterPostMetricsChanged(ctx, targetID)
+		}
 		// 只在「首次真正建立」时触发通知：重复点赞（幂等 no-op）不该再打扰帖主。
 		// 收藏不产生通知（决策-通知派生规则.md Q1 的 5 个触发点不含收藏）。
 		if created && rt == ReactionLike {
@@ -585,8 +628,77 @@ func (s *Service) react(ctx context.Context, actorID int64, targetType string, t
 		}
 		return nil
 	}
-	_, err := s.repo.RemoveReaction(ctx, tt, targetID, rt, actorID)
-	return err
+	removed, err := s.repo.RemoveReaction(ctx, tt, targetID, rt, actorID)
+	if err != nil {
+		return err
+	}
+	if removed && tt == TargetPost {
+		s.invalidateDetail(ctx, targetID)
+		s.afterPostMetricsChanged(ctx, targetID)
+	}
+	return nil
+}
+
+// afterPostMetricsChanged 在帖子互动计数实际变化后失效板块缓存并通知 FeedMetricsHook。
+func (s *Service) afterPostMetricsChanged(ctx context.Context, postID int64) {
+	p, err := s.repo.FindByID(ctx, postID)
+	if err != nil || p.Deleted() {
+		return
+	}
+	s.invalidateBoard(p.Board)
+	s.fireFeedMetrics(ctx, postID, p.Metrics())
+}
+
+// syncFeedMetrics 读取帖子最新互动计数并旁路通知装配层同步给信息流。
+func (s *Service) syncFeedMetrics(ctx context.Context, postID int64) {
+	if s.feedMetricsHook == nil {
+		return
+	}
+	p, err := s.repo.FindByID(ctx, postID)
+	if err != nil || p.Deleted() {
+		return
+	}
+	s.fireFeedMetrics(ctx, postID, p.Metrics())
+}
+
+// RecordClick 记录一次帖子点击（含防刷去重）；返回本次是否实际计入点击量。
+func (s *Service) RecordClick(ctx context.Context, postID, userID int64) (bool, error) {
+	if postID <= 0 {
+		return false, apperr.Errorf(apperr.CodeValidationFailed, "帖子 id 非法")
+	}
+	p, err := s.repo.FindByID(ctx, postID)
+	if err != nil {
+		return false, err
+	}
+	if p.Deleted() {
+		return false, apperr.Errorf(apperr.CodeNotFound, "帖子不存在")
+	}
+	if s.clickDedup != nil && userID > 0 {
+		key := fmt.Sprintf("post:click:%d:%d", postID, userID)
+		if !s.clickDedup.AllowClick(ctx, key, clickDedupTTL) {
+			return false, nil
+		}
+	}
+	updated, err := s.repo.IncrementClick(ctx, postID, s.clock.Now())
+	if err != nil {
+		return false, err
+	}
+	s.invalidateDetail(ctx, postID)
+	s.invalidateBoard(updated.Board)
+	s.fireFeedMetrics(ctx, postID, updated.Metrics())
+	return true, nil
+}
+
+// RecomputeHotScores 重算最近 window 内未删帖的热度分，返回更新行数。
+func (s *Service) RecomputeHotScores(ctx context.Context, window time.Duration) (int64, error) {
+	n, err := s.repo.RecomputeHotScores(ctx, s.clock.Now(), window)
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		s.invalidateAllBoards()
+	}
+	return n, nil
 }
 
 // ensureTarget 确认靶子存在且未软删。
@@ -714,6 +826,46 @@ func assembleList(rows []*Post, limit int) ListResult {
 		next = &c
 	}
 	return ListResult{Items: rows, Next: next}
+}
+
+// ListHot 返回某板块（board 为空表示不过滤）按热度分倒序的帖子列表。
+func (s *Service) ListHot(ctx context.Context, board Board, after HotCursor, limit int) (HotListResult, error) {
+	limit = normalizeLimit(limit)
+
+	if s.cache != nil {
+		key := hotListCacheKey(board, s.boardEpoch(board), after, limit)
+		if raw, ok := s.cache.Get(ctx, key); ok {
+			var cl cachedList
+			if err := json.Unmarshal(raw, &cl); err == nil {
+				return assembleHotList(cl.Items, limit), nil
+			}
+		} else {
+			rows, err := s.repo.ListHot(ctx, board, after, limit)
+			if err != nil {
+				return HotListResult{}, err
+			}
+			if b, err := json.Marshal(cachedList{Items: rows}); err == nil {
+				_ = s.cache.Set(ctx, key, b, DefaultCacheTTL)
+			}
+			return assembleHotList(rows, limit), nil
+		}
+	}
+
+	rows, err := s.repo.ListHot(ctx, board, after, limit)
+	if err != nil {
+		return HotListResult{}, err
+	}
+	return assembleHotList(rows, limit), nil
+}
+
+func assembleHotList(rows []*Post, limit int) HotListResult {
+	var next *HotCursor
+	if len(rows) == limit && len(rows) > 0 {
+		last := rows[len(rows)-1]
+		c := HotCursor{HotScore: last.HotScore, PublishedAt: last.PublishedAt, ID: last.ID}
+		next = &c
+	}
+	return HotListResult{Items: rows, Next: next}
 }
 
 // Get 返回帖子详情 + 回复 + 附件预签名 URL。软删的视为不存在。
@@ -862,5 +1014,11 @@ func (s *Service) DeleteReply(ctx context.Context, actorID, postID, replyID int6
 	if rp.Deleted() {
 		return nil // 幂等
 	}
-	return s.repo.MarkReplyDeleted(ctx, replyID, s.clock.Now())
+	if err := s.repo.MarkReplyDeleted(ctx, replyID, s.clock.Now()); err != nil {
+		return err
+	}
+	s.invalidateDetail(ctx, postID)
+	s.invalidateBoard(p.Board)
+	s.syncFeedMetrics(ctx, postID)
+	return nil
 }

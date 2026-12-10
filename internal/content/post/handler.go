@@ -37,6 +37,7 @@ func RegisterSession(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 	}
 	r.POST("/posts", createHandler(svc, userIDOf))
 	r.POST("/posts/attachments", uploadHandler(svc, userIDOf))
+	r.POST("/posts/:id/click", clickHandler(svc, userIDOf))
 	r.POST("/posts/:id/replies", replyHandler(svc, userIDOf))
 	r.POST("/posts/:id/like", reactHandler(svc, userIDOf, "like", true))
 	r.DELETE("/posts/:id/like", reactHandler(svc, userIDOf, "like", false))
@@ -79,6 +80,11 @@ type publicView struct {
 	// 这两个字段不进列表响应（列表不逐条查反应，成本高且用途低）。
 	LikedByMe     bool `json:"likedByMe"`
 	FavoritedByMe bool `json:"favoritedByMe"`
+	// 互动计数（不透出内部热度分 hotScore）。
+	ClickCount    int `json:"clickCount"`
+	LikeCount     int `json:"likeCount"`
+	FavoriteCount int `json:"favoriteCount"`
+	ReplyCount    int `json:"replyCount"`
 	// Detail 是结构化字段（如教师评价的 teacherName/courseName/rating）。
 	// 空对象省略，避免非评价贴被塞一个 "detail":{} 噪音字段。
 	Detail map[string]any `json:"detail,omitempty"`
@@ -106,8 +112,12 @@ func toPublic(p *Post, viewerID int64) publicView {
 		Attachments: p.Attachments, PublishedAt: p.PublishedAt,
 		EditedAt: p.EditedAt,
 		// isMine 只在有会话时可能为真；匿名读者恒 false。
-		IsMine: viewerID > 0 && p.AuthorID == viewerID,
-		Detail: p.Detail,
+		IsMine:        viewerID > 0 && p.AuthorID == viewerID,
+		ClickCount:    p.ClickCount,
+		LikeCount:     p.LikeCount,
+		FavoriteCount: p.FavoriteCount,
+		ReplyCount:    p.ReplyCount,
+		Detail:        p.Detail,
 	}
 }
 
@@ -124,9 +134,9 @@ type listResponse struct {
 
 func listHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		after, err := decodeCursor(c.Query("cursor"))
-		if err != nil {
-			apperr.WriteGin(c, err)
+		sortOrder, ok := ParseSortOrder(c.Query("sort"))
+		if !ok {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeValidationFailed, "sort 参数非法，仅支持 hot 或 latest"))
 			return
 		}
 		limit, err := parseLimit(c.Query("limit"))
@@ -150,7 +160,7 @@ func listHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 		// /posts 本身是公开读端点，但 mine=true 必须有身份：
 		//   - 未登录 → 401 而不是返回空列表。返回空会让客户端以为
 		//     「我没有帖子」，而真实原因是没登录，属误导；
-		//   - 打开 mine 时忽略 board 之外的一切干扰，仍支持 board / 游标 / 分页。
+		//   - 打开 mine 时按时间倒序返回本人帖子，支持 board / 游标 / 分页。
 		//
 		// 只认 "true"/"1"/""（空）三种：其它值（如 "yes"）按未开启处理，
 		// 不报错——query 参数写错不该让整个列表 500。
@@ -161,7 +171,38 @@ func listHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 			return
 		}
 
-		res, err := svc.List(c.Request.Context(), board, viewerID, after, limit)
+		if !mine && sortOrder == SortHot {
+			hotAfter, err := DecodeHotCursor(c.Query("cursor"))
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			res, err := svc.ListHot(c.Request.Context(), board, hotAfter, limit)
+			if err != nil {
+				apperr.WriteGin(c, err)
+				return
+			}
+			out := listResponse{Items: make([]publicView, 0, len(res.Items))}
+			for _, p := range res.Items {
+				out.Items = append(out.Items, toPublic(p, viewerID))
+			}
+			if res.Next != nil {
+				out.Next = EncodeHotCursor(*res.Next)
+			}
+			c.JSON(http.StatusOK, out)
+			return
+		}
+
+		after, err := decodeCursor(c.Query("cursor"))
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		var authorID int64
+		if mine {
+			authorID = viewerID
+		}
+		res, err := svc.List(c.Request.Context(), board, authorID, after, limit)
 		if err != nil {
 			apperr.WriteGin(c, err)
 			return
@@ -271,6 +312,28 @@ func uploadHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 			return
 		}
 		c.JSON(http.StatusCreated, res)
+	}
+}
+
+// clickHandler 记录一次帖子点击（含防刷去重）。
+func clickHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		uid, ok := userIDOf(c)
+		if !ok {
+			apperr.WriteGin(c, apperr.Errorf(apperr.CodeUnauthorized, "缺少已认证身份"))
+			return
+		}
+		id, err := parseID(c.Param("id"))
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		counted, err := svc.RecordClick(c.Request.Context(), id, uid)
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"counted": counted})
 	}
 }
 

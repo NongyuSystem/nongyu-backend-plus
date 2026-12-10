@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"nongyu-backend-plus/internal/content"
 )
 
 // MemoryRepo 是 Repo 的内存实现（仅测试与本地开发）。
@@ -53,16 +55,27 @@ func (r *MemoryRepo) Upsert(_ context.Context, it *Item) error {
 		if existing.SourceType == it.SourceType && existing.SourceID == it.SourceID {
 			cp := *it
 			cp.ID = id // 保留原 ID，模拟 PG 的 upsert 语义
+			// 保留已有互动计数与热度分（与 PG ON CONFLICT DO UPDATE 不覆盖统计列对齐）
+			cp.ClickCount = existing.ClickCount
+			cp.LikeCount = existing.LikeCount
+			cp.FavoriteCount = existing.FavoriteCount
+			cp.ReplyCount = existing.ReplyCount
+			cp.HotScore = existing.HotScore
 			r.items[id] = &cp
 			it.ID = id
+			it.HotScore = cp.HotScore
 			return nil
 		}
 	}
 	r.nextID++
 	cp := *it
 	cp.ID = r.nextID
+	if cp.HotScore == 0 {
+		cp.HotScore = content.HotScore(itemMetrics(&cp), r.now().Sub(cp.FeedAt), SourcePrior(cp.SourceType))
+	}
 	r.items[cp.ID] = &cp
 	it.ID = cp.ID
+	it.HotScore = cp.HotScore
 	return nil
 }
 
@@ -96,9 +109,13 @@ func (r *MemoryRepo) InsertOnly(_ context.Context, it *Item) (bool, int, error) 
 	if cp.ReviewStatus == "" {
 		cp.ReviewStatus = "pending"
 	}
+	if cp.HotScore == 0 {
+		cp.HotScore = content.HotScore(itemMetrics(&cp), r.now().Sub(cp.FeedAt), SourcePrior(cp.SourceType))
+	}
 	r.items[cp.ID] = &cp
 	it.ID = cp.ID
 	it.ConflictCount = cp.ConflictCount
+	it.HotScore = cp.HotScore
 	return true, cp.ConflictCount, nil
 }
 
@@ -232,4 +249,152 @@ func (r *MemoryRepo) DeleteBySource(_ context.Context, st SourceType, sourceID i
 		}
 	}
 	return nil
+}
+
+// ListHot 按热度取一页，排序与过滤与 PG 实现逐字对齐。
+func (r *MemoryRepo) ListHot(_ context.Context, q Query, after HotCursor, limit int) ([]*Item, bool, error) {
+	if limit <= 0 {
+		return nil, false, nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	now := r.now()
+	hasKeyword := strings.TrimSpace(q.Keyword) != ""
+
+	var out []*Item
+	for _, it := range r.items {
+		if !hasKeyword {
+			if it.ExpiresAt != nil && !it.ExpiresAt.After(now) {
+				continue
+			}
+		}
+		if !ShouldShow(it, now, hasKeyword) {
+			continue
+		}
+		if q.Source != "" && it.SourceType != q.Source {
+			continue
+		}
+		if q.Pinned != nil && it.Pinned != *q.Pinned {
+			continue
+		}
+		if !q.From.IsZero() && it.FeedAt.Before(q.From) {
+			continue
+		}
+		if !q.To.IsZero() && it.FeedAt.After(q.To) {
+			continue
+		}
+		if kw := strings.TrimSpace(q.Keyword); kw != "" {
+			if !strings.Contains(strings.ToLower(it.SearchText), strings.ToLower(kw)) {
+				continue
+			}
+		}
+		if !after.Zero() && !afterHotLess(it, now, after) {
+			continue
+		}
+		cp := *it
+		out = append(out, &cp)
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		la, lb := LayerOf(a, now), LayerOf(b, now)
+		if la != lb {
+			return la < lb
+		}
+		sa, sb := hotSortScore(la, a.HotScore), hotSortScore(lb, b.HotScore)
+		if sa != sb {
+			return sa > sb
+		}
+		if !a.FeedAt.Equal(b.FeedAt) {
+			return a.FeedAt.After(b.FeedAt)
+		}
+		return a.ID > b.ID
+	})
+
+	hasMore := len(out) > limit
+	if hasMore {
+		out = out[:limit]
+	}
+	return out, hasMore, nil
+}
+
+// afterHotLess 判断 it 是否严格排在热度游标之后（与 PG ListHot WHERE 条件等价）。
+func afterHotLess(it *Item, now time.Time, c HotCursor) bool {
+	l := LayerOf(it, now)
+	cl := Layer(c.Layer)
+	if l != cl {
+		return l > cl
+	}
+	sc := hotSortScore(l, it.HotScore)
+	csc := hotSortScore(cl, c.HotScore)
+	if sc != csc {
+		return sc < csc
+	}
+	if !it.FeedAt.Equal(c.FeedAt) {
+		return it.FeedAt.Before(c.FeedAt)
+	}
+	return it.ID < c.ID
+}
+
+// UpdateMetricsBySource 更新同源条目的四维互动计数并重算 hot_score。
+func (r *MemoryRepo) UpdateMetricsBySource(_ context.Context, st SourceType, sourceID int64, m content.Metrics, now time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if m.Clicks < 0 {
+		m.Clicks = 0
+	}
+	if m.Likes < 0 {
+		m.Likes = 0
+	}
+	if m.Replies < 0 {
+		m.Replies = 0
+	}
+	if m.Favorites < 0 {
+		m.Favorites = 0
+	}
+	for _, it := range r.items {
+		if it.SourceType == st && it.SourceID == sourceID {
+			it.ClickCount = m.Clicks
+			it.LikeCount = m.Likes
+			it.FavoriteCount = m.Favorites
+			it.ReplyCount = m.Replies
+			it.HotScore = content.HotScore(m, now.Sub(it.FeedAt), SourcePrior(st))
+			return nil
+		}
+	}
+	return nil
+}
+
+// IncrementClick 对未删行 click_count + 1 并重算 hot_score。
+func (r *MemoryRepo) IncrementClick(_ context.Context, id int64, now time.Time) (*Item, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	it, ok := r.items[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	it.ClickCount++
+	it.HotScore = content.HotScore(itemMetrics(it), now.Sub(it.FeedAt), SourcePrior(it.SourceType))
+	cp := *it
+	return &cp, nil
+}
+
+// RecomputeHotScores 批量重算 feed_at >= now - window 的未删行 hot_score。
+func (r *MemoryRepo) RecomputeHotScores(_ context.Context, now time.Time, window time.Duration) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var since time.Time
+	if window > 0 {
+		since = now.Add(-window)
+	}
+	var n int64
+	for _, it := range r.items {
+		if !since.IsZero() && it.FeedAt.Before(since) {
+			continue
+		}
+		it.HotScore = content.HotScore(itemMetrics(it), now.Sub(it.FeedAt), SourcePrior(it.SourceType))
+		n++
+	}
+	return n, nil
 }

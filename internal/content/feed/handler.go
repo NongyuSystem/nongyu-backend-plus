@@ -347,6 +347,11 @@ type itemView struct {
 
 	Sponsored bool `json:"sponsored,omitempty"`
 
+	ClickCount    int `json:"clickCount"`
+	LikeCount     int `json:"likeCount"`
+	FavoriteCount int `json:"favoriteCount"`
+	ReplyCount    int `json:"replyCount"`
+
 	// Payload 原样透出为 JSON（不是 base64 串）。
 	// 各源特有字段由客户端按 sourceType 解释。
 	Payload any `json:"payload,omitempty"`
@@ -367,15 +372,19 @@ type listResponse struct {
 
 func viewOf(it *Item) itemView {
 	v := itemView{
-		ID:         it.ID,
-		SourceType: string(it.SourceType),
-		SourceID:   it.SourceID,
-		Title:      it.Title,
-		Summary:    it.Summary,
-		CoverURL:   it.CoverURL,
-		FeedAt:     it.FeedAt.UTC().Format(time.RFC3339),
-		Pinned:     it.Pinned,
-		Sponsored:  it.Sponsored,
+		ID:            it.ID,
+		SourceType:    string(it.SourceType),
+		SourceID:      it.SourceID,
+		Title:         it.Title,
+		Summary:       it.Summary,
+		CoverURL:      it.CoverURL,
+		FeedAt:        it.FeedAt.UTC().Format(time.RFC3339),
+		Pinned:        it.Pinned,
+		Sponsored:     it.Sponsored,
+		ClickCount:    it.ClickCount,
+		LikeCount:     it.LikeCount,
+		FavoriteCount: it.FavoriteCount,
+		ReplyCount:    it.ReplyCount,
 	}
 	if it.ExpiresAt != nil {
 		v.ExpiresAt = it.ExpiresAt.UTC().Format(time.RFC3339)
@@ -445,6 +454,19 @@ func listHandler(svc *Service) gin.HandlerFunc {
 
 		q.Keyword = strings.TrimSpace(c.Query("q"))
 
+		// 排序模式：默认 recommend；带搜索词且未显式指定 sort 时切到 latest（检索模式）。
+		rawSort := strings.TrimSpace(c.Query("sort"))
+		sortMode, ok := ParseSortMode(rawSort)
+		if !ok {
+			c.JSON(http.StatusBadRequest, errorResponse{
+				Code: codeInvalidParams, Message: "sort 只能是 recommend、hot 或 latest",
+			})
+			return
+		}
+		if rawSort == "" && q.Keyword != "" {
+			sortMode = SortLatest
+		}
+
 		limit := 0
 		if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
 			n, err := strconv.Atoi(raw)
@@ -457,7 +479,47 @@ func listHandler(svc *Service) gin.HandlerFunc {
 			limit = n
 		}
 
-		page, err := svc.List(c.Request.Context(), q, c.Query("cursor"), limit)
+		cursor := c.Query("cursor")
+		var (
+			items   []*Item
+			hasMore bool
+			nextRaw string
+			err     error
+		)
+		switch sortMode {
+		case SortLatest:
+			var page Page
+			page, err = svc.List(c.Request.Context(), q, cursor, limit)
+			if err == nil {
+				items = page.Items
+				hasMore = page.HasMore
+				if page.HasMore {
+					nextRaw = EncodeCursor(page.Next)
+				}
+			}
+		case SortHot:
+			var page HotPage
+			page, err = svc.ListHot(c.Request.Context(), q, cursor, limit)
+			if err == nil {
+				items = page.Items
+				hasMore = page.HasMore
+				if page.HasMore {
+					nextRaw = EncodeHotCursor(page.Next)
+				}
+			}
+		default:
+			uid, _ := userIDOf(c)
+			var page HotPage
+			page, err = svc.ListRecommend(c.Request.Context(), uid, q, cursor, limit)
+			if err == nil {
+				items = page.Items
+				hasMore = page.HasMore
+				if page.HasMore {
+					nextRaw = EncodeHotCursor(page.Next)
+				}
+			}
+		}
+
 		if err != nil {
 			switch {
 			case errors.Is(err, ErrInvalidSource):
@@ -477,14 +539,12 @@ func listHandler(svc *Service) gin.HandlerFunc {
 		}
 
 		resp := listResponse{
-			Items:   make([]itemView, 0, len(page.Items)),
-			HasMore: page.HasMore,
+			Items:   make([]itemView, 0, len(items)),
+			HasMore: hasMore,
+			Next:    nextRaw,
 		}
-		for _, it := range page.Items {
+		for _, it := range items {
 			resp.Items = append(resp.Items, viewOf(it))
-		}
-		if page.HasMore {
-			resp.Next = EncodeCursor(page.Next)
 		}
 
 		// 回灌判定：只有「无条件第一页」才考虑下发刷新配方。

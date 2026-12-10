@@ -9,6 +9,7 @@ package store_test
 
 import (
 	"context"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"nongyu-backend-plus/internal/content"
 	"nongyu-backend-plus/internal/content/feed"
 	"nongyu-backend-plus/internal/content/feed/store"
 	"nongyu-backend-plus/internal/platform/pg"
@@ -76,7 +78,11 @@ func applyFeedSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		return err
 	}
 	for _, f := range files {
-		if !strings.Contains(f.Name, "feed") {
+		need := strings.Contains(f.Name, "feed") ||
+			f.Name == "0002_identity.sql" ||
+			f.Name == "0005_content.sql" ||
+			f.Name == "0027_content_ranking.sql"
+		if !need {
 			continue
 		}
 		if _, err := pool.Exec(ctx, f.SQL); err != nil {
@@ -469,5 +475,159 @@ func TestPGLIKEWildcardEscaped(t *testing.T) {
 	}
 	if len(page.Items) != 1 {
 		t.Fatalf("「50%%」应只命中 1 条，实际 %d（通配符未转义）", len(page.Items))
+	}
+}
+
+// TestPGListHotAndMetricsContract 验证 PG 侧 ListHot、UpdateMetricsBySource、
+// IncrementClick、RecomputeHotScores 与 MemoryRepo 及共用热度公式一致。
+func TestPGListHotAndMetricsContract(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("未配置 DATABASE_URL，跳过 PG 契约测试")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("连接数据库失败：%v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	if err := applyFeedSchema(ctx, pool); err != nil {
+		t.Fatalf("建表失败：%v", err)
+	}
+	if _, err := pool.Exec(ctx, `TRUNCATE feed_items RESTART IDENTITY`); err != nil {
+		t.Fatalf("清表失败：%v", err)
+	}
+
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	pgRepo, err := store.NewFeedPGRepo(ctx, pool, func() time.Time { return now })
+	if err != nil {
+		t.Fatalf("构造仓储失败：%v", err)
+	}
+	pgSvc := feed.New(pgRepo).WithClock(func() time.Time { return now })
+
+	memRepo := feed.NewMemoryRepo().WithClock(func() time.Time { return now })
+	memSvc := feed.New(memRepo).WithClock(func() time.Time { return now })
+
+	seed := func(svc *feed.Service) {
+		pinned, _ := feed.FromAnnouncement(1, "置顶通知", "", true, now.Add(-100*time.Hour), nil)
+		if err := svc.Upsert(ctx, pinned); err != nil {
+			t.Fatal(err)
+		}
+		in10 := now.Add(10 * time.Minute)
+		urgent, _ := feed.BuildItem(feed.SourceInput{
+			SourceType: feed.SourceSecondclassPost, SourceID: 2, Title: "即将截止",
+			PublishedAt: now.Add(-24 * time.Hour), SignupEndAt: &in10,
+		})
+		if err := svc.Upsert(ctx, urgent); err != nil {
+			t.Fatal(err)
+		}
+		pOldHot, _ := feed.FromPost(10, "旧热帖", "", "", "", now.Add(-5*time.Hour))
+		if err := svc.Upsert(ctx, pOldHot); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.SyncMetrics(ctx, feed.SourcePost, 10, content.Metrics{
+			Clicks: 20, Likes: 8, Replies: 4, Favorites: 6,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		pNewCold, _ := feed.FromPost(11, "新冷帖", "", "", "", now.Add(-10*time.Minute))
+		if err := svc.Upsert(ctx, pNewCold); err != nil {
+			t.Fatal(err)
+		}
+		over := now.Add(-1 * time.Hour)
+		cold, _ := feed.BuildItem(feed.SourceInput{
+			SourceType: feed.SourceSecondclassPost, SourceID: 3, Title: "已截止",
+			PublishedAt: now.Add(-2 * time.Hour), SignupEndAt: &over,
+		})
+		if err := svc.Upsert(ctx, cold); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	seed(memSvc)
+	seed(pgSvc)
+
+	// 1. 逐页比对 ListHot（每页 2 条）
+	var memTitles, pgTitles []string
+	for cur := ""; ; {
+		p, err := memSvc.ListHot(ctx, feed.Query{}, cur, 2)
+		if err != nil {
+			t.Fatalf("memory ListHot 失败：%v", err)
+		}
+		for _, it := range p.Items {
+			memTitles = append(memTitles, it.Title)
+		}
+		if !p.HasMore {
+			break
+		}
+		cur = feed.EncodeHotCursor(p.Next)
+	}
+	for cur := ""; ; {
+		p, err := pgSvc.ListHot(ctx, feed.Query{}, cur, 2)
+		if err != nil {
+			t.Fatalf("pg ListHot 失败：%v", err)
+		}
+		for _, it := range p.Items {
+			pgTitles = append(pgTitles, it.Title)
+		}
+		if !p.HasMore {
+			break
+		}
+		cur = feed.EncodeHotCursor(p.Next)
+	}
+	want := []string{"置顶通知", "即将截止", "旧热帖", "新冷帖", "已截止"}
+	if len(pgTitles) != len(want) || len(memTitles) != len(want) {
+		t.Fatalf("条数不符：want=%v mem=%v pg=%v", want, memTitles, pgTitles)
+	}
+	for i := range want {
+		if pgTitles[i] != want[i] || memTitles[i] != want[i] {
+			t.Fatalf("顺序不符：want=%v mem=%v pg=%v", want, memTitles, pgTitles)
+		}
+	}
+
+	// 2. 验证 IncrementClick 与 Go 公式一致
+	pgOldHot, err := pgRepo.FindBySource(ctx, feed.SourcePost, 10)
+	if err != nil {
+		t.Fatalf("FindBySource 失败：%v", err)
+	}
+	updated, err := pgRepo.IncrementClick(ctx, pgOldHot.ID, now)
+	if err != nil {
+		t.Fatalf("IncrementClick 失败：%v", err)
+	}
+	if updated.ClickCount != 21 {
+		t.Fatalf("click_count 应为 21，实际 %d", updated.ClickCount)
+	}
+	wantScore := content.HotScore(
+		content.Metrics{Clicks: 21, Likes: 8, Replies: 4, Favorites: 6},
+		5*time.Hour,
+		feed.SourcePrior(feed.SourcePost),
+	)
+	if math.Abs(updated.HotScore-wantScore) > 1e-9 {
+		t.Fatalf("PG IncrementClick hot_score 不符：got=%.12f want=%.12f", updated.HotScore, wantScore)
+	}
+
+	// 3. 验证 RecomputeHotScores 窗口过滤与衰减
+	later := now.Add(24 * time.Hour)
+	n, err := pgRepo.RecomputeHotScores(ctx, later, 30*time.Hour)
+	if err != nil {
+		t.Fatalf("RecomputeHotScores 失败：%v", err)
+	}
+	// later-30h = now-6h：pinned(now-100h) 与 urgent(now-24h) 在窗口外，
+	// 其余 3 条（now-5h, now-10m, now-2h）在窗口内
+	if n != 3 {
+		t.Fatalf("窗口内应重算 3 条，实际 %d", n)
+	}
+	afterRecompute, err := pgRepo.FindByID(ctx, pgOldHot.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLater := content.HotScore(
+		content.Metrics{Clicks: 21, Likes: 8, Replies: 4, Favorites: 6},
+		29*time.Hour,
+		feed.SourcePrior(feed.SourcePost),
+	)
+	if math.Abs(afterRecompute.HotScore-wantLater) > 1e-9 {
+		t.Fatalf("PG RecomputeHotScores hot_score 不符：got=%.12f want=%.12f", afterRecompute.HotScore, wantLater)
 	}
 }

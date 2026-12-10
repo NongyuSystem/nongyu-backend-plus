@@ -48,6 +48,29 @@ type Service struct {
 
 	// logger 用于记录旁路失败（刷新判定、进流等）。可为 nil。
 	logger *slog.Logger
+
+	// clickDedup 是点击防刷限流器（可为 nil；nil 时不防刷直接累加）。
+	clickDedup ClickDedup
+
+	// postClickHook 是帖子点击旁路回调（可为 nil；用于同步增加 posts.click_count）。
+	postClickHook func(ctx context.Context, postID, userID int64)
+}
+
+// ClickDedup 是点击防刷的窄接口（装配层可由 Redis/内存限流器实现）。
+type ClickDedup interface {
+	AllowClick(ctx context.Context, key string, ttl time.Duration) bool
+}
+
+// WithClickDedup 注入点击防刷器。
+func (s *Service) WithClickDedup(d ClickDedup) *Service {
+	s.clickDedup = d
+	return s
+}
+
+// WithPostClickHook 注入帖子点击旁路回调（当点击条目为 SourcePost 时调用）。
+func (s *Service) WithPostClickHook(h func(ctx context.Context, postID, userID int64)) *Service {
+	s.postClickHook = h
+	return s
 }
 
 // Logger 返回注入的日志器（可为 nil）。供 handler 记录旁路失败。

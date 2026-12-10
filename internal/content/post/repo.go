@@ -21,6 +21,18 @@ type Repo interface {
 	// 只返回未软删的行。读者侧用它。
 	List(ctx context.Context, board Board, after PageCursor, limit int) ([]*Post, error)
 
+	// ListHot 按 board 过滤（零值表示不过滤）+ hotScore 倒序、publishedAt 倒序、id 倒序 + 游标分页，
+	// 只返回未软删的行。
+	ListHot(ctx context.Context, board Board, after HotCursor, limit int) ([]*Post, error)
+
+	// IncrementClick 对未软删帖子 click_count+1 并重算 hot_score，返回更新后的行；
+	// 不存在或已软删返回 apperr.CodeNotFound。
+	IncrementClick(ctx context.Context, id int64, now time.Time) (*Post, error)
+
+	// RecomputeHotScores 重算 published_at >= now - window 的未删帖 hot_score，返回更新行数；
+	// PG 实现同时从 post_reactions/post_replies 对账校准 like_count/favorite_count/reply_count。
+	RecomputeHotScores(ctx context.Context, now time.Time, window time.Duration) (int64, error)
+
 	// ListAll 是管理端列表：跨板块、与 List 同排序与游标口径。
 	//
 	// 单列一个方法而不是给 List 传「零值 board 表示不过滤」：读者侧与管理侧

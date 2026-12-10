@@ -108,10 +108,12 @@ type App struct {
 	// trackSvc 是埋点域；关停同样要 flush（有界缓冲里的数据不能丢）。
 	trackSvc *track.Service
 	// chatHub / closeChatBus 是实时聊天 WebSocket Hub 与广播总线（未挂载时为 nil）。
-	chatHub       *chat.Hub
-	chatHubCancel context.CancelFunc
-	chatHubDone   <-chan struct{}
-	closeChatBus  func() error
+	chatHub             *chat.Hub
+	chatHubCancel       context.CancelFunc
+	chatHubDone         <-chan struct{}
+	closeChatBus        func() error
+	cancelRankRecompute context.CancelFunc
+	rankRecomputeDone   <-chan struct{}
 	// pgPool 是业务仓储的连接池（未配 DATABASE_URL 时为 nil）。
 	pgPool *pgxpool.Pool
 	// storeMode 如实记录四个域用的哪套实现，供 /status 报告。
@@ -155,6 +157,17 @@ func (a *App) Shutdown(timeout time.Duration) error {
 	if a.chatHubDone != nil {
 		select {
 		case <-a.chatHubDone:
+		case <-time.After(2 * time.Second):
+		}
+	}
+
+	// 热度重算后台循环：必须在 pgPool 关闭前停止。
+	if a.cancelRankRecompute != nil {
+		a.cancelRankRecompute()
+	}
+	if a.rankRecomputeDone != nil {
+		select {
+		case <-a.rankRecomputeDone:
 		case <-time.After(2 * time.Second):
 		}
 	}

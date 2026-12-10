@@ -163,6 +163,13 @@ type Item struct {
 	// ReviewedBy / ReviewedAt 记录是谁在什么时候核对的（审计用）。
 	ReviewedBy int64
 	ReviewedAt *time.Time
+
+	// ── 互动计数与热度分（migrations/0027_content_ranking.sql）──
+	ClickCount    int
+	LikeCount     int
+	FavoriteCount int
+	ReplyCount    int
+	HotScore      float64
 }
 
 // 流相关错误。

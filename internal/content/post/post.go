@@ -10,6 +10,10 @@
 package post
 
 import (
+	"encoding/base64"
+	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	"nongyu-backend-plus/internal/apperr"
@@ -136,12 +140,137 @@ type Post struct {
 	DeletedAt   *time.Time
 	AuthorID    int64
 
+	ClickCount    int
+	LikeCount     int
+	FavoriteCount int
+	ReplyCount    int
+	HotScore      float64
+
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
 
 // Deleted 判断是否已软删。
 func (p *Post) Deleted() bool { return p != nil && p.DeletedAt != nil }
+
+// Metrics 返回帖子当前的四维互动计数（供热度计算与同步给信息流）。
+func (p *Post) Metrics() content.Metrics {
+	if p == nil {
+		return content.Metrics{}
+	}
+	return content.Metrics{
+		Clicks:    p.ClickCount,
+		Likes:     p.LikeCount,
+		Replies:   p.ReplyCount,
+		Favorites: p.FavoriteCount,
+	}
+}
+
+// SortOrder 是帖子列表的排序口径。
+type SortOrder string
+
+const (
+	// SortHot 按热度分倒序（默认）。
+	SortHot SortOrder = "hot"
+	// SortLatest 按发布时间倒序。
+	SortLatest SortOrder = "latest"
+)
+
+// ParseSortOrder 解析排序参数；空串默认返回 SortHot，未知取值返回 false。
+func ParseSortOrder(s string) (SortOrder, bool) {
+	switch SortOrder(s) {
+	case "", SortHot:
+		return SortHot, true
+	case SortLatest:
+		return SortLatest, true
+	default:
+		return "", false
+	}
+}
+
+// HotCursor 是热度排序列表的游标。
+//
+// 排序键 (hotScore, publishedAt, id) 三元组：热度分倒序、发布时间倒序、同刻 ID 倒序。
+type HotCursor struct {
+	HotScore    float64
+	PublishedAt time.Time
+	ID          int64
+}
+
+// Zero 判断热度游标是否为零值（从最热开始）。
+func (c HotCursor) Zero() bool { return c.ID == 0 && c.PublishedAt.IsZero() }
+
+// LessForHotOrder 判断 a 是否排在 b 之前（HotScore 降序 → PublishedAt 降序 → ID 降序）。
+func LessForHotOrder(a, b *Post) bool {
+	if a.HotScore != b.HotScore {
+		return a.HotScore > b.HotScore
+	}
+	if !a.PublishedAt.Equal(b.PublishedAt) {
+		return a.PublishedAt.After(b.PublishedAt)
+	}
+	return a.ID > b.ID
+}
+
+// AfterHotCursor 判断 a 是否严格排在热度游标之后。
+func AfterHotCursor(a *Post, c HotCursor) bool {
+	if c.Zero() {
+		return true
+	}
+	if a.HotScore != c.HotScore {
+		return a.HotScore < c.HotScore
+	}
+	if !a.PublishedAt.Equal(c.PublishedAt) {
+		return a.PublishedAt.Before(c.PublishedAt)
+	}
+	return a.ID < c.ID
+}
+
+// EncodeHotCursor 把热度游标编成不透明串。
+//
+// 格式：base64url("<math.Float64bits(HotScore)>|<PublishedAt.UnixNano()>|<ID>")。
+// 用 Float64bits 无损编码 IEEE-754 位模式，避免十进制格式化精度损失导致翻页重复/漏条。
+func EncodeHotCursor(c HotCursor) string {
+	raw := strconv.FormatUint(math.Float64bits(c.HotScore), 10) + "|" +
+		strconv.FormatInt(c.PublishedAt.UnixNano(), 10) + "|" +
+		strconv.FormatInt(c.ID, 10)
+	return base64.RawURLEncoding.EncodeToString([]byte(raw))
+}
+
+// DecodeHotCursor 解析热度游标；空串返回零值（第一页），非法返回 CodeInvalidCursor。
+func DecodeHotCursor(raw string) (HotCursor, error) {
+	if raw == "" {
+		return HotCursor{}, nil
+	}
+	dec, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return HotCursor{}, apperr.Errorf(apperr.CodeInvalidCursor, "游标无法解析")
+	}
+	parts := strings.Split(string(dec), "|")
+	if len(parts) != 3 {
+		return HotCursor{}, apperr.Errorf(apperr.CodeInvalidCursor, "游标无法解析")
+	}
+	bits, err := strconv.ParseUint(parts[0], 10, 64)
+	if err != nil {
+		return HotCursor{}, apperr.Errorf(apperr.CodeInvalidCursor, "游标无法解析")
+	}
+	score := math.Float64frombits(bits)
+	if math.IsNaN(score) || math.IsInf(score, 0) {
+		return HotCursor{}, apperr.Errorf(apperr.CodeInvalidCursor, "游标无法解析")
+	}
+	ns, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		return HotCursor{}, apperr.Errorf(apperr.CodeInvalidCursor, "游标无法解析")
+	}
+	id, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil {
+		return HotCursor{}, apperr.Errorf(apperr.CodeInvalidCursor, "游标无法解析")
+	}
+	return HotCursor{
+		HotScore:    score,
+		PublishedAt: time.Unix(0, ns).UTC(),
+		ID:          id,
+	}, nil
+}
 
 // Reply 是一条留言。
 //

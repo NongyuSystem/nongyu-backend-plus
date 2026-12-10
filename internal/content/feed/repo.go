@@ -3,6 +3,8 @@ package feed
 import (
 	"context"
 	"time"
+
+	"nongyu-backend-plus/internal/content"
 )
 
 // Repo 是流内容的持久化接口。
@@ -60,6 +62,25 @@ type Repo interface {
 
 	// DeleteBySource 按来源软删：源对象在各自域里被删时，流里对应行要跟着下架。
 	DeleteBySource(ctx context.Context, st SourceType, sourceID int64, at time.Time) error
+
+	// ListHot 按热度取一页。
+	//
+	// 保留 LayerPinned(0) < LayerHot(1) < LayerNormal(2) < LayerCold(3) 分层与过期过滤；
+	// 在 LayerNormal(2) 内按 hot_score DESC, feed_at DESC, id DESC 排序，
+	// 其余层按 feed_at DESC, id DESC 排序。
+	ListHot(ctx context.Context, q Query, after HotCursor, limit int) (items []*Item, hasMore bool, err error)
+
+	// UpdateMetricsBySource 按来源同步四维互动计数并按共用公式重算 hot_score。
+	// 目标行不存在或已删时返回 nil（幂等旁路）。
+	UpdateMetricsBySource(ctx context.Context, st SourceType, sourceID int64, m content.Metrics, now time.Time) error
+
+	// IncrementClick 对未删行 click_count + 1 并重算 hot_score，返回更新后的条目。
+	// 不存在或已删返回 ErrNotFound。
+	IncrementClick(ctx context.Context, id int64, now time.Time) (*Item, error)
+
+	// RecomputeHotScores 批量重算 feed_at >= now - window 的未删行 hot_score，返回更新行数。
+	// window <= 0 时重算全部未删行。
+	RecomputeHotScores(ctx context.Context, now time.Time, window time.Duration) (int64, error)
 }
 
 // Cursor 是流的分页游标。

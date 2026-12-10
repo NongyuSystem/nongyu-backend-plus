@@ -5,6 +5,7 @@ package feed
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -237,8 +238,10 @@ func (s *Service) countKeywordHits(ctx context.Context, kws []string, since time
 
 // RecordClick 记录用户点开了一条流内容。
 //
-// amount 按内容的新鲜度衰减：刚发布的点击算满 1，越旧越少。
-// 这样「点开了一条三年前的活动」不会像「点开刚发的通知」那样重。
+// 职责：
+//  1. 按内容新鲜度衰减累加 user_affinity（过旧内容 <0.05 跳过，避免污染偏好）；
+//  2. 带 10 分钟防刷累加条目 click_count 并重算 hot_score；
+//  3. 若来源是 SourcePost 且装配了 postClickHook，recover 保护下旁路通知帖子域。
 func (s *Service) RecordClick(ctx context.Context, userID int64, itemID int64) error {
 	if s.affinity == nil {
 		return ErrNoAffinityRepo
@@ -249,11 +252,39 @@ func (s *Service) RecordClick(ctx context.Context, userID int64, itemID int64) e
 	}
 	now := s.now()
 	amount := decayFactor(now.Sub(it.FeedAt))
-	if amount < 0.05 {
+	if amount >= 0.05 {
 		// 太旧的内容点击几乎不带信息量，避免污染偏好。
-		return nil
+		if err := s.affinity.AddClick(ctx, userID, it.SourceType, now, amount); err != nil {
+			return err
+		}
 	}
-	return s.affinity.AddClick(ctx, userID, it.SourceType, now, amount)
+
+	dedupKey := fmt.Sprintf("feed:click:%d:%d", itemID, userID)
+	if s.clickDedup == nil || s.clickDedup.AllowClick(ctx, dedupKey, 10*time.Minute) {
+		if updated, ierr := s.repo.IncrementClick(ctx, itemID, now); ierr != nil {
+			if s.logger != nil {
+				s.logger.Warn("累加信息流点击计数失败",
+					"itemId", itemID, "userId", userID, "err", ierr.Error())
+			}
+		} else if updated != nil {
+			it = updated
+		}
+		if it.SourceType == SourcePost && s.postClickHook != nil {
+			s.invokePostClickHook(ctx, it.SourceID, userID)
+		}
+	}
+	return nil
+}
+
+// invokePostClickHook 在 recover 保护下调用帖子点击旁路回调，避免旁路异常拖垮主流程。
+func (s *Service) invokePostClickHook(ctx context.Context, postID, userID int64) {
+	defer func() {
+		if r := recover(); r != nil && s.logger != nil {
+			s.logger.Warn("postClickHook panic 已兜底",
+				"postId", postID, "userId", userID, "panic", r)
+		}
+	}()
+	s.postClickHook(ctx, postID, userID)
 }
 
 // RecordEngage 记录用户与一条内容发生了互动（点赞/评论/收藏）。

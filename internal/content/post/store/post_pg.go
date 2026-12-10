@@ -23,9 +23,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"fmt"
-	"nongyu-backend-plus/internal/apperr"
-	"nongyu-backend-plus/internal/content/post"
 	"strings"
+
+	"nongyu-backend-plus/internal/apperr"
+	"nongyu-backend-plus/internal/content"
+	"nongyu-backend-plus/internal/content/post"
 )
 
 // PostPGRepo 是 post.Repo 的 PostgreSQL 实现。
@@ -55,7 +57,8 @@ func NewPostPGRepo(pool *pgxpool.Pool, now func() time.Time) *PostPGRepo {
 // 两处各写一份迟早会出现「多扫一列」这种只在运行时炸的错误。
 const postColumns = `
 	id, board, title, body, attachments, detail, published_at, edited_at,
-	deleted_at, author_id, created_at, updated_at`
+	deleted_at, author_id, click_count, like_count, favorite_count, reply_count,
+	hot_score, created_at, updated_at`
 
 // Create 实现 post.Repo。ID / 时间戳由数据库回填后写回入参。
 func (r *PostPGRepo) Create(ctx context.Context, p *post.Post) error {
@@ -63,6 +66,9 @@ func (r *PostPGRepo) Create(ctx context.Context, p *post.Post) error {
 	publishedAt := p.PublishedAt
 	if publishedAt.IsZero() {
 		publishedAt = now
+	}
+	if p.HotScore == 0 {
+		p.HotScore = content.HotScore(p.Metrics(), now.Sub(publishedAt), content.DefaultPostPrior)
 	}
 	// attachments 是 TEXT[]：nil 与空数组在语义上都是「没附件」，
 	// 但 NOT NULL 列不接受 NULL，统一收敛成空切片。
@@ -78,12 +84,14 @@ func (r *PostPGRepo) Create(ctx context.Context, p *post.Post) error {
 
 	err = r.pool.QueryRow(ctx, `
 		INSERT INTO posts (board, title, body, attachments, detail, author_id,
-		                   published_at, edited_at, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$9)
-		RETURNING id, published_at, created_at, updated_at`,
+		                   published_at, edited_at, click_count, like_count,
+		                   favorite_count, reply_count, hot_score, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14)
+		RETURNING id, published_at, hot_score, created_at, updated_at`,
 		string(p.Board), p.Title, p.Body, attachments, detail, p.AuthorID,
-		publishedAt, p.EditedAt, now,
-	).Scan(&p.ID, &p.PublishedAt, &p.CreatedAt, &p.UpdatedAt)
+		publishedAt, p.EditedAt, p.ClickCount, p.LikeCount,
+		p.FavoriteCount, p.ReplyCount, p.HotScore, now,
+	).Scan(&p.ID, &p.PublishedAt, &p.HotScore, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return err
 	}
@@ -146,6 +154,155 @@ func (r *PostPGRepo) List(ctx context.Context, board post.Board, after post.Page
 // ListAll 实现 post.Repo：跨板块（管理端）。
 func (r *PostPGRepo) ListAll(ctx context.Context, after post.PageCursor, limit int) ([]*post.Post, error) {
 	return r.listPosts(ctx, after, limit, "", 0)
+}
+
+// ListHot 实现 post.Repo：按 hot_score DESC, published_at DESC, id DESC 分页，仅返回未软删行。
+func (r *PostPGRepo) ListHot(ctx context.Context, board post.Board, after post.HotCursor, limit int) ([]*post.Post, error) {
+	sql := `SELECT ` + postColumns + ` FROM posts
+	         WHERE deleted_at IS NULL
+	           AND ($1 = '' OR board = $1)`
+	args := []any{string(board)}
+
+	if !after.Zero() {
+		sql += `
+	           AND (hot_score, published_at, id) < ($2, $3, $4)`
+		args = append(args, after.HotScore, after.PublishedAt, after.ID)
+	}
+	sql += `
+	         ORDER BY hot_score DESC, published_at DESC, id DESC`
+	if limit > 0 {
+		sql += `
+	         LIMIT $` + strconv.Itoa(len(args)+1)
+		args = append(args, limit)
+	}
+
+	rows, err := r.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]*post.Post, 0)
+	for rows.Next() {
+		p, err := scanPost(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// IncrementClick 实现 post.Repo：未软删行 click_count+1 并重算 hot_score，返回更新后的行。
+func (r *PostPGRepo) IncrementClick(ctx context.Context, id int64, now time.Time) (*post.Post, error) {
+	if now.IsZero() {
+		now = r.nowFn()
+	}
+	row := r.pool.QueryRow(ctx, `
+		UPDATE posts
+		   SET click_count = click_count + 1,
+		       hot_score = (
+		           ln(1 + GREATEST(click_count + 1, 0)) * 1.0 +
+		           ln(1 + GREATEST(like_count, 0)) * 2.0 +
+		           ln(1 + GREATEST(reply_count, 0)) * 3.0 +
+		           ln(1 + GREATEST(favorite_count, 0)) * 4.0 +
+		           1.0
+		       ) / power(GREATEST(EXTRACT(EPOCH FROM ($2::timestamptz - published_at)) / 3600.0, 0) + 2.0, 1.5)
+		 WHERE id = $1 AND deleted_at IS NULL
+		 RETURNING `+postColumns, id, now)
+	p, err := scanPost(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, apperr.Errorf(apperr.CodeNotFound, "帖子不存在")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// RecomputeHotScores 实现 post.Repo：对账校准互动计数并重算窗口内未删帖的 hot_score。
+func (r *PostPGRepo) RecomputeHotScores(ctx context.Context, now time.Time, window time.Duration) (int64, error) {
+	if now.IsZero() {
+		now = r.nowFn()
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if window > 0 {
+		cutoff := now.Add(-window)
+		if _, err := tx.Exec(ctx, `
+			UPDATE posts p
+			   SET like_count = COALESCE((
+			           SELECT COUNT(*) FROM post_reactions r
+			            WHERE r.target_type = 'post' AND r.target_id = p.id AND r.reaction = 'like'
+			       ), 0),
+			       favorite_count = COALESCE((
+			           SELECT COUNT(*) FROM post_reactions r
+			            WHERE r.target_type = 'post' AND r.target_id = p.id AND r.reaction = 'favorite'
+			       ), 0),
+			       reply_count = COALESCE((
+			           SELECT COUNT(*) FROM post_replies rp
+			            WHERE rp.post_id = p.id AND rp.deleted_at IS NULL
+			       ), 0)
+			 WHERE p.deleted_at IS NULL AND p.published_at >= $1`, cutoff); err != nil {
+			return 0, err
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE posts
+			   SET hot_score = (
+			           ln(1 + GREATEST(click_count, 0)) * 1.0 +
+			           ln(1 + GREATEST(like_count, 0)) * 2.0 +
+			           ln(1 + GREATEST(reply_count, 0)) * 3.0 +
+			           ln(1 + GREATEST(favorite_count, 0)) * 4.0 +
+			           1.0
+			       ) / power(GREATEST(EXTRACT(EPOCH FROM ($1::timestamptz - published_at)) / 3600.0, 0) + 2.0, 1.5)
+			 WHERE deleted_at IS NULL AND published_at >= $2`, now, cutoff)
+		if err != nil {
+			return 0, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return 0, err
+		}
+		return tag.RowsAffected(), nil
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE posts p
+		   SET like_count = COALESCE((
+		           SELECT COUNT(*) FROM post_reactions r
+		            WHERE r.target_type = 'post' AND r.target_id = p.id AND r.reaction = 'like'
+		       ), 0),
+		       favorite_count = COALESCE((
+		           SELECT COUNT(*) FROM post_reactions r
+		            WHERE r.target_type = 'post' AND r.target_id = p.id AND r.reaction = 'favorite'
+		       ), 0),
+		       reply_count = COALESCE((
+		           SELECT COUNT(*) FROM post_replies rp
+		            WHERE rp.post_id = p.id AND rp.deleted_at IS NULL
+		       ), 0)
+		 WHERE p.deleted_at IS NULL`); err != nil {
+		return 0, err
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE posts
+		   SET hot_score = (
+		           ln(1 + GREATEST(click_count, 0)) * 1.0 +
+		           ln(1 + GREATEST(like_count, 0)) * 2.0 +
+		           ln(1 + GREATEST(reply_count, 0)) * 3.0 +
+		           ln(1 + GREATEST(favorite_count, 0)) * 4.0 +
+		           1.0
+		       ) / power(GREATEST(EXTRACT(EPOCH FROM ($1::timestamptz - published_at)) / 3600.0, 0) + 2.0, 1.5)
+		 WHERE deleted_at IS NULL`, now)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 // ListByDetail 实现 post.Repo（按 detail 字段精确匹配）。
@@ -313,13 +470,20 @@ func (r *PostPGRepo) MarkDeleted(ctx context.Context, id int64, at time.Time) er
 	return err
 }
 
-// CreateReply 实现 post.Repo。
+// CreateReply 实现 post.Repo（同事务递增 posts.reply_count 并重算 hot_score）。
 func (r *PostPGRepo) CreateReply(ctx context.Context, rp *post.Reply) error {
+	now := r.nowFn()
 	publishedAt := rp.PublishedAt
 	if publishedAt.IsZero() {
-		publishedAt = r.nowFn()
+		publishedAt = now
 	}
-	err := r.pool.QueryRow(ctx, `
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	err = tx.QueryRow(ctx, `
 		INSERT INTO post_replies (post_id, body, author_id, published_at)
 		VALUES ($1,$2,$3,$4)
 		RETURNING id, published_at`,
@@ -328,7 +492,20 @@ func (r *PostPGRepo) CreateReply(ctx context.Context, rp *post.Reply) error {
 	if err != nil {
 		return err
 	}
-	return nil
+	if _, err := tx.Exec(ctx, `
+		UPDATE posts
+		   SET reply_count = reply_count + 1,
+		       hot_score = (
+		           ln(1 + GREATEST(click_count, 0)) * 1.0 +
+		           ln(1 + GREATEST(like_count, 0)) * 2.0 +
+		           ln(1 + GREATEST(reply_count + 1, 0)) * 3.0 +
+		           ln(1 + GREATEST(favorite_count, 0)) * 4.0 +
+		           1.0
+		       ) / power(GREATEST(EXTRACT(EPOCH FROM ($2::timestamptz - published_at)) / 3600.0, 0) + 2.0, 1.5)
+		 WHERE id = $1 AND deleted_at IS NULL`, rp.PostID, now); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // ListReplies 实现 post.Repo：publishedAt 升序、同刻 ID 升序（先来先看）。
@@ -378,29 +555,55 @@ func (r *PostPGRepo) FindReplyByID(ctx context.Context, id int64) (*post.Reply, 
 	return &rp, nil
 }
 
-// MarkReplyDeleted 实现 post.Repo（幂等软删）。
+// MarkReplyDeleted 实现 post.Repo（幂等软删，实际删除时同事务递减 posts.reply_count 并重算 hot_score）。
 //
 // `WHERE deleted_at IS NULL` 让重复删除不改动任何行，
 // 也不会把原本的删除时间覆盖成当前时间（审计价值）。
 func (r *PostPGRepo) MarkReplyDeleted(ctx context.Context, id int64, at time.Time) error {
-	tag, err := r.pool.Exec(ctx, `
-		UPDATE post_replies SET deleted_at = $2
-		 WHERE id = $1 AND deleted_at IS NULL`, id, at)
+	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var postID int64
+	err = tx.QueryRow(ctx, `
+		UPDATE post_replies SET deleted_at = $2
+		 WHERE id = $1 AND deleted_at IS NULL
+		 RETURNING post_id`, id, at).Scan(&postID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		// 区分「不存在」与「已删」：已删按幂等成功处理。
 		var exists bool
-		if err := r.pool.QueryRow(ctx,
-			`SELECT EXISTS(SELECT 1 FROM post_replies WHERE id = $1)`, id).Scan(&exists); err != nil {
-			return err
+		if qerr := tx.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM post_replies WHERE id = $1)`, id).Scan(&exists); qerr != nil {
+			return qerr
 		}
 		if !exists {
 			return apperr.Errorf(apperr.CodeNotFound, "留言不存在")
 		}
+		return nil
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	now := at
+	if now.IsZero() {
+		now = r.nowFn()
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE posts
+		   SET reply_count = GREATEST(reply_count - 1, 0),
+		       hot_score = (
+		           ln(1 + GREATEST(click_count, 0)) * 1.0 +
+		           ln(1 + GREATEST(like_count, 0)) * 2.0 +
+		           ln(1 + GREATEST(reply_count - 1, 0)) * 3.0 +
+		           ln(1 + GREATEST(favorite_count, 0)) * 4.0 +
+		           1.0
+		       ) / power(GREATEST(EXTRACT(EPOCH FROM ($2::timestamptz - published_at)) / 3600.0, 0) + 2.0, 1.5)
+		 WHERE id = $1 AND deleted_at IS NULL`, postID, now); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // MarkRepliesDeletedByPost 实现 post.Repo（级联软删某帖下全部未删留言）。
@@ -427,19 +630,63 @@ func (r *PostPGRepo) MarkRepliesDeletedByPost(ctx context.Context, postID int64,
 // 要么重试（慢且仍可能失败）。ON CONFLICT DO NOTHING + RETURNING 是原子的，
 // 且不需要把冲突错误转译成业务语义。
 func (r *PostPGRepo) AddReaction(ctx context.Context, rn *post.Reaction) (bool, error) {
+	now := r.nowFn()
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
 	var id int64
-	err := r.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO post_reactions (target_type, target_id, reaction, user_id, created_at)
 		VALUES ($1,$2,$3,$4,$5)
 		ON CONFLICT (target_type, target_id, reaction, user_id) DO NOTHING
 		RETURNING id`,
-		string(rn.TargetType), rn.TargetID, string(rn.Kind), rn.UserID, r.nowFn(),
+		string(rn.TargetType), rn.TargetID, string(rn.Kind), rn.UserID, now,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// 没有返回行 = 冲突被 DO NOTHING 吞掉 = 这条反应本来就在。
 		return false, nil
 	}
 	if err != nil {
+		return false, err
+	}
+	if rn.TargetType == post.TargetPost {
+		var updateSQL string
+		switch rn.Kind {
+		case post.ReactionLike:
+			updateSQL = `
+				UPDATE posts
+				   SET like_count = like_count + 1,
+				       hot_score = (
+				           ln(1 + GREATEST(click_count, 0)) * 1.0 +
+				           ln(1 + GREATEST(like_count + 1, 0)) * 2.0 +
+				           ln(1 + GREATEST(reply_count, 0)) * 3.0 +
+				           ln(1 + GREATEST(favorite_count, 0)) * 4.0 +
+				           1.0
+				       ) / power(GREATEST(EXTRACT(EPOCH FROM ($2::timestamptz - published_at)) / 3600.0, 0) + 2.0, 1.5)
+				 WHERE id = $1 AND deleted_at IS NULL`
+		case post.ReactionFavorite:
+			updateSQL = `
+				UPDATE posts
+				   SET favorite_count = favorite_count + 1,
+				       hot_score = (
+				           ln(1 + GREATEST(click_count, 0)) * 1.0 +
+				           ln(1 + GREATEST(like_count, 0)) * 2.0 +
+				           ln(1 + GREATEST(reply_count, 0)) * 3.0 +
+				           ln(1 + GREATEST(favorite_count + 1, 0)) * 4.0 +
+				           1.0
+				       ) / power(GREATEST(EXTRACT(EPOCH FROM ($2::timestamptz - published_at)) / 3600.0, 0) + 2.0, 1.5)
+				 WHERE id = $1 AND deleted_at IS NULL`
+		}
+		if updateSQL != "" {
+			if _, err := tx.Exec(ctx, updateSQL, rn.TargetID, now); err != nil {
+				return false, err
+			}
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -449,14 +696,61 @@ func (r *PostPGRepo) AddReaction(ctx context.Context, rn *post.Reaction) (bool, 
 //
 // 直接用 RowsAffected 判定，不先 SELECT：删除本身就是「存在性」的原子回答。
 func (r *PostPGRepo) RemoveReaction(ctx context.Context, tt post.TargetType, targetID int64, rt post.ReactionKind, userID int64) (bool, error) {
-	tag, err := r.pool.Exec(ctx, `
+	now := r.nowFn()
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	tag, err := tx.Exec(ctx, `
 		DELETE FROM post_reactions
 		 WHERE target_type = $1 AND target_id = $2 AND reaction = $3 AND user_id = $4`,
 		string(tt), targetID, string(rt), userID)
 	if err != nil {
 		return false, err
 	}
-	return tag.RowsAffected() > 0, nil
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	if tt == post.TargetPost {
+		var updateSQL string
+		switch rt {
+		case post.ReactionLike:
+			updateSQL = `
+				UPDATE posts
+				   SET like_count = GREATEST(like_count - 1, 0),
+				       hot_score = (
+				           ln(1 + GREATEST(click_count, 0)) * 1.0 +
+				           ln(1 + GREATEST(like_count - 1, 0)) * 2.0 +
+				           ln(1 + GREATEST(reply_count, 0)) * 3.0 +
+				           ln(1 + GREATEST(favorite_count, 0)) * 4.0 +
+				           1.0
+				       ) / power(GREATEST(EXTRACT(EPOCH FROM ($2::timestamptz - published_at)) / 3600.0, 0) + 2.0, 1.5)
+				 WHERE id = $1 AND deleted_at IS NULL`
+		case post.ReactionFavorite:
+			updateSQL = `
+				UPDATE posts
+				   SET favorite_count = GREATEST(favorite_count - 1, 0),
+				       hot_score = (
+				           ln(1 + GREATEST(click_count, 0)) * 1.0 +
+				           ln(1 + GREATEST(like_count, 0)) * 2.0 +
+				           ln(1 + GREATEST(reply_count, 0)) * 3.0 +
+				           ln(1 + GREATEST(favorite_count - 1, 0)) * 4.0 +
+				           1.0
+				       ) / power(GREATEST(EXTRACT(EPOCH FROM ($2::timestamptz - published_at)) / 3600.0, 0) + 2.0, 1.5)
+				 WHERE id = $1 AND deleted_at IS NULL`
+		}
+		if updateSQL != "" {
+			if _, err := tx.Exec(ctx, updateSQL, targetID, now); err != nil {
+				return false, err
+			}
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ReactionCounts 实现 post.Repo：一次查询同时取点赞数与收藏数。
@@ -514,6 +808,7 @@ func scanPost(s postRowScanner) (*post.Post, error) {
 	var detail []byte
 	if err := s.Scan(&p.ID, &board, &p.Title, &p.Body, &p.Attachments, &detail,
 		&p.PublishedAt, &p.EditedAt, &p.DeletedAt, &p.AuthorID,
+		&p.ClickCount, &p.LikeCount, &p.FavoriteCount, &p.ReplyCount, &p.HotScore,
 		&p.CreatedAt, &p.UpdatedAt); err != nil {
 		return nil, err
 	}

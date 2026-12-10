@@ -3,6 +3,8 @@ package post
 import (
 	"context"
 	"time"
+
+	"nongyu-backend-plus/internal/content"
 )
 
 // Actor 是一次「动作已发生」的窄事件，供装配层派生通知。
@@ -80,6 +82,23 @@ type FeedHook interface {
 
 // SetFeedHook 注入内容流钩子。允许为 nil。
 func (s *Service) SetFeedHook(h FeedHook) { s.feedHook = h }
+
+// FeedMetricsHook 由装配层注入：在帖子互动计数发生变化时把最新 Metrics 同步给信息流。
+//
+// 旁路能力：由 fireFeedMetrics 统一调用并兜底 recover，失败或 panic 不影响主流程。
+type FeedMetricsHook func(ctx context.Context, postID int64, m content.Metrics)
+
+// SetFeedMetricsHook 注入内容流互动计数同步钩子。允许为 nil。
+func (s *Service) SetFeedMetricsHook(h FeedMetricsHook) { s.feedMetricsHook = h }
+
+// fireFeedMetrics 是内部统一入口：nil 安全，且吞掉钩子里的 panic。
+func (s *Service) fireFeedMetrics(ctx context.Context, postID int64, m content.Metrics) {
+	if s.feedMetricsHook == nil {
+		return
+	}
+	defer func() { _ = recover() }()
+	s.feedMetricsHook(ctx, postID, m)
+}
 
 // fireFeed 是内部统一入口：nil 安全，且吞掉钩子里的 panic。
 //

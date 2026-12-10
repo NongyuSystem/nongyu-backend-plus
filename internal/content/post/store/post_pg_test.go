@@ -564,3 +564,231 @@ func pgPostIDs(ps []*post.Post) []int64 {
 	}
 	return out
 }
+
+// TestPostMemoryRepo_HotRankingAndRecompute 验收内存仓储的热度初始化、点击、互动同步、
+// ListHot 游标翻页与 RecomputeHotScores 窗口过滤。
+func TestPostMemoryRepo_HotRankingAndRecompute(t *testing.T) {
+	now := pgTestBaseTime
+	repo := store.NewPostMemoryRepo(func() time.Time { return now })
+	ctx := context.Background()
+
+	p1 := &post.Post{Board: post.BoardFeedback, Title: "旧帖", Body: "b", AuthorID: 1, PublishedAt: now}
+	if err := repo.Create(ctx, p1); err != nil {
+		t.Fatalf("Create p1: %v", err)
+	}
+	if p1.HotScore <= 0 {
+		t.Fatalf("Create 应初始化 HotScore > 0，实际 %v", p1.HotScore)
+	}
+
+	now = pgTestBaseTime.Add(time.Hour)
+	p2 := &post.Post{Board: post.BoardFeedback, Title: "新帖", Body: "b", AuthorID: 2, PublishedAt: now}
+	if err := repo.Create(ctx, p2); err != nil {
+		t.Fatalf("Create p2: %v", err)
+	}
+
+	// 给旧帖 p1 增加点击、点赞、收藏、留言
+	inc, err := repo.IncrementClick(ctx, p1.ID, now)
+	if err != nil || inc.ClickCount != 1 {
+		t.Fatalf("IncrementClick: got (%+v, %v)", inc, err)
+	}
+	if _, err := repo.AddReaction(ctx, &post.Reaction{
+		TargetType: post.TargetPost, TargetID: p1.ID, Kind: post.ReactionLike, UserID: 10,
+	}); err != nil {
+		t.Fatalf("AddReaction like: %v", err)
+	}
+	if _, err := repo.AddReaction(ctx, &post.Reaction{
+		TargetType: post.TargetPost, TargetID: p1.ID, Kind: post.ReactionFavorite, UserID: 10,
+	}); err != nil {
+		t.Fatalf("AddReaction favorite: %v", err)
+	}
+	rp := &post.Reply{PostID: p1.ID, Body: "r", AuthorID: 10, PublishedAt: now}
+	if err := repo.CreateReply(ctx, rp); err != nil {
+		t.Fatalf("CreateReply: %v", err)
+	}
+
+	got1, _ := repo.FindByID(ctx, p1.ID)
+	if got1.ClickCount != 1 || got1.LikeCount != 1 || got1.FavoriteCount != 1 || got1.ReplyCount != 1 {
+		t.Fatalf("互动计数不符：%+v", got1)
+	}
+
+	// ListHot：p1 排在 p2 前，游标分页不重不漏
+	page1, err := repo.ListHot(ctx, post.BoardFeedback, post.HotCursor{}, 1)
+	if err != nil || len(page1) != 1 || page1[0].ID != p1.ID {
+		t.Fatalf("ListHot 第一页应为 p1，实际 %v err=%v", pgPostIDs(page1), err)
+	}
+	cur := post.HotCursor{HotScore: page1[0].HotScore, PublishedAt: page1[0].PublishedAt, ID: page1[0].ID}
+	page2, err := repo.ListHot(ctx, post.BoardFeedback, cur, 1)
+	if err != nil || len(page2) != 1 || page2[0].ID != p2.ID {
+		t.Fatalf("ListHot 第二页应为 p2，实际 %v err=%v", pgPostIDs(page2), err)
+	}
+
+	// 取消点赞与软删评论同步递减
+	if removed, err := repo.RemoveReaction(ctx, post.TargetPost, p1.ID, post.ReactionLike, 10); err != nil || !removed {
+		t.Fatalf("RemoveReaction: %v %v", removed, err)
+	}
+	if err := repo.MarkReplyDeleted(ctx, rp.ID, now); err != nil {
+		t.Fatalf("MarkReplyDeleted: %v", err)
+	}
+	// 幂等再删一次不应减成负数
+	if err := repo.MarkReplyDeleted(ctx, rp.ID, now); err != nil {
+		t.Fatalf("重复 MarkReplyDeleted: %v", err)
+	}
+	got1, _ = repo.FindByID(ctx, p1.ID)
+	if got1.LikeCount != 0 || got1.ReplyCount != 0 {
+		t.Fatalf("取消后应归零：like=%d reply=%d", got1.LikeCount, got1.ReplyCount)
+	}
+
+	// 软删后 IncrementClick 返回 not_found
+	_ = repo.MarkDeleted(ctx, p2.ID, now)
+	if _, err := repo.IncrementClick(ctx, p2.ID, now); err == nil {
+		t.Fatal("已软删帖子 IncrementClick 应失败")
+	}
+
+	// RecomputeHotScores 仅更新窗口内未删帖
+	n, err := repo.RecomputeHotScores(ctx, now.Add(24*time.Hour), 7*24*time.Hour)
+	if err != nil || n != 1 {
+		t.Fatalf("RecomputeHotScores 应更新 1 条，实际 (%d, %v)", n, err)
+	}
+}
+
+// TestPostPGRepo_HotRankingAndInteractions 验收 PG 仓储的点击、互动计数同事务维护、
+// ListHot 排序及三元组游标分页。
+func TestPostPGRepo_HotRankingAndInteractions(t *testing.T) {
+	pool := newPostTrackPool(t)
+	now := pgTestBaseTime
+	repo := store.NewPostPGRepo(pool, func() time.Time { return now })
+	ctx := context.Background()
+
+	// 同刻发 3 条，外加 1 条更早但互动高的帖子
+	oldHot := mustPgPostAt(t, repo, post.BoardFeedback, "早发高热", 1, now.Add(-2*time.Hour))
+	if oldHot.HotScore <= 0 {
+		t.Fatalf("Create 应初始化 hot_score > 0，实际 %v", oldHot.HotScore)
+	}
+	same1 := mustPgPostAt(t, repo, post.BoardFeedback, "同刻1", 2, now)
+	same2 := mustPgPostAt(t, repo, post.BoardFeedback, "同刻2", 3, now)
+	deleted := mustPgPostAt(t, repo, post.BoardFeedback, "已删帖", 4, now)
+	if err := repo.MarkDeleted(ctx, deleted.ID, now); err != nil {
+		t.Fatalf("MarkDeleted: %v", err)
+	}
+
+	// 已软删 / 不存在的帖子 IncrementClick 返回 not_found
+	if _, err := repo.IncrementClick(ctx, deleted.ID, now); err == nil {
+		t.Fatal("已软删帖子 IncrementClick 应失败")
+	}
+	if _, err := repo.IncrementClick(ctx, 9999999, now); err == nil {
+		t.Fatal("不存在的帖子 IncrementClick 应失败")
+	}
+
+	// 给 oldHot 点击 + 点赞 + 收藏 + 留言
+	inc, err := repo.IncrementClick(ctx, oldHot.ID, now)
+	if err != nil || inc.ClickCount != 1 {
+		t.Fatalf("IncrementClick: (%+v, %v)", inc, err)
+	}
+	if created, err := repo.AddReaction(ctx, &post.Reaction{
+		TargetType: post.TargetPost, TargetID: oldHot.ID, Kind: post.ReactionLike, UserID: 20,
+	}); err != nil || !created {
+		t.Fatalf("AddReaction like: (%v, %v)", created, err)
+	}
+	if created, err := repo.AddReaction(ctx, &post.Reaction{
+		TargetType: post.TargetPost, TargetID: oldHot.ID, Kind: post.ReactionFavorite, UserID: 20,
+	}); err != nil || !created {
+		t.Fatalf("AddReaction favorite: (%v, %v)", created, err)
+	}
+	rp := &post.Reply{PostID: oldHot.ID, Body: "热评", AuthorID: 21, PublishedAt: now}
+	if err := repo.CreateReply(ctx, rp); err != nil {
+		t.Fatalf("CreateReply: %v", err)
+	}
+
+	got, err := repo.FindByID(ctx, oldHot.ID)
+	if err != nil {
+		t.Fatalf("FindByID: %v", err)
+	}
+	if got.ClickCount != 1 || got.LikeCount != 1 || got.FavoriteCount != 1 || got.ReplyCount != 1 {
+		t.Fatalf("PG 互动计数不符：%+v", got)
+	}
+
+	// ListHot 按页大小 2 翻完 3 条未删帖：顺序应为 oldHot -> same2 -> same1
+	var all []*post.Post
+	cur := post.HotCursor{}
+	for page := 0; page < 5; page++ {
+		rows, err := repo.ListHot(ctx, post.BoardFeedback, cur, 2)
+		if err != nil {
+			t.Fatalf("ListHot 第 %d 页：%v", page, err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		all = append(all, rows...)
+		last := rows[len(rows)-1]
+		cur = post.HotCursor{HotScore: last.HotScore, PublishedAt: last.PublishedAt, ID: last.ID}
+	}
+	gotIDs := pgPostIDs(all)
+	if len(gotIDs) != 3 || gotIDs[0] != oldHot.ID || gotIDs[1] != same2.ID || gotIDs[2] != same1.ID {
+		t.Fatalf("ListHot 顺序应为 [%d %d %d]，实际 %v", oldHot.ID, same2.ID, same1.ID, gotIDs)
+	}
+
+	// 取消点赞与软删留言同步减 1
+	if removed, err := repo.RemoveReaction(ctx, post.TargetPost, oldHot.ID, post.ReactionLike, 20); err != nil || !removed {
+		t.Fatalf("RemoveReaction: (%v, %v)", removed, err)
+	}
+	if err := repo.MarkReplyDeleted(ctx, rp.ID, now); err != nil {
+		t.Fatalf("MarkReplyDeleted: %v", err)
+	}
+	got, _ = repo.FindByID(ctx, oldHot.ID)
+	if got.LikeCount != 0 || got.ReplyCount != 0 {
+		t.Fatalf("取消后 like/reply 应为 0，实际 like=%d reply=%d", got.LikeCount, got.ReplyCount)
+	}
+}
+
+// TestPostPGRepo_RecomputeHotScoresReconciles 验收 PG 定时重算能从明细表对账校准计数并尊重时间窗口。
+func TestPostPGRepo_RecomputeHotScoresReconciles(t *testing.T) {
+	pool := newPostTrackPool(t)
+	now := pgTestBaseTime
+	repo := store.NewPostPGRepo(pool, func() time.Time { return now })
+	ctx := context.Background()
+
+	recent := mustPgPostAt(t, repo, post.BoardCourtyard, "近期帖", 1, now.Add(-2*24*time.Hour))
+	ancient := mustPgPostAt(t, repo, post.BoardCourtyard, "超窗老帖", 2, now.Add(-60*24*time.Hour))
+
+	// 建立真实互动（1 赞、1 藏、1 评）
+	_, _ = repo.AddReaction(ctx, &post.Reaction{
+		TargetType: post.TargetPost, TargetID: recent.ID, Kind: post.ReactionLike, UserID: 1,
+	})
+	_, _ = repo.AddReaction(ctx, &post.Reaction{
+		TargetType: post.TargetPost, TargetID: recent.ID, Kind: post.ReactionFavorite, UserID: 2,
+	})
+	_ = repo.CreateReply(ctx, &post.Reply{PostID: recent.ID, Body: "ok", AuthorID: 3, PublishedAt: now})
+
+	// 人工把 recent 的冗余计数篡改成脏值、把 ancient 的 hot_score 改成特定哨兵值
+	if _, err := pool.Exec(ctx,
+		`UPDATE posts SET like_count = 99, favorite_count = 88, reply_count = 77, hot_score = 999 WHERE id = $1`,
+		recent.ID); err != nil {
+		t.Fatalf("篡改 recent 脏数据：%v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE posts SET hot_score = 0.12345 WHERE id = $1`, ancient.ID); err != nil {
+		t.Fatalf("设置 ancient 哨兵值：%v", err)
+	}
+
+	// 重算 30 天窗口：只应更新 recent 1 行，且对账校准回 1/1/1
+	updated, err := repo.RecomputeHotScores(ctx, now, 30*24*time.Hour)
+	if err != nil {
+		t.Fatalf("RecomputeHotScores: %v", err)
+	}
+	if updated != 1 {
+		t.Fatalf("应更新 1 条窗口内帖子，实际 %d", updated)
+	}
+
+	gotRecent, _ := repo.FindByID(ctx, recent.ID)
+	if gotRecent.LikeCount != 1 || gotRecent.FavoriteCount != 1 || gotRecent.ReplyCount != 1 {
+		t.Fatalf("对账校准后计数应为 1/1/1，实际 like=%d fav=%d reply=%d",
+			gotRecent.LikeCount, gotRecent.FavoriteCount, gotRecent.ReplyCount)
+	}
+	if gotRecent.HotScore >= 999 || gotRecent.HotScore <= 0 {
+		t.Fatalf("对账后 hot_score 应被重算，实际 %v", gotRecent.HotScore)
+	}
+
+	gotAncient, _ := repo.FindByID(ctx, ancient.ID)
+	if gotAncient.HotScore != 0.12345 {
+		t.Fatalf("超窗老帖 hot_score 不应被改动，实际 %v", gotAncient.HotScore)
+	}
+}
