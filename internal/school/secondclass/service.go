@@ -26,6 +26,12 @@ type Service struct {
 	// puTokens 是 i川农（PU）token 的托管存储。
 	// nil 表示未启用托管（此时 /school/secondclass-session 返回 503）。
 	puTokens PUTokenStore
+
+	// ingestSigner 签发/验签回灌票据。nil 表示未启用回灌防护，
+	// 此时回灌端点直接拒绝（fail-closed，见 BindIngest）。
+	ingestSigner *ingestSigner
+	// ingestLedger 是票据账本（一次性消费判定）。与 signer 同生共死。
+	ingestLedger IngestTicketLedger
 }
 
 // Options 是构造 Service 的可选依赖。装配层只填自己有的能力；
@@ -62,6 +68,28 @@ func New(opts Options) *Service {
 func (s *Service) BindCache(store platform.CacheStore)    { s.cache = store }
 func (s *Service) BindSchemaValidator(v *SchemaValidator) { s.schema = v }
 func (s *Service) BindAuditStore(store mail.AuditStore)   { s.auditStore = store }
+
+// BindIngest 启用回灌票据防护。
+//
+// masterKey 是用于派生票据密钥的主密钥（装配层传 AUTH_KEY 或
+// APP_SIGNING_KEYS 里的一段）；ledger 是票据账本。
+//
+// 不启用时回灌端点一律拒绝（fail-closed）：宁可让功能不可用，
+// 也不能在无票据校验的情况下放开「任意内容可入库」。
+func (s *Service) BindIngest(masterKey []byte, ledger IngestTicketLedger) {
+	if len(masterKey) == 0 || ledger == nil {
+		s.logger.Warn("回灌票据未启用：回灌端点将一律拒绝",
+			"reason", "缺少 masterKey 或 ledger")
+		return
+	}
+	s.ingestSigner = newIngestSigner(masterKey)
+	s.ingestLedger = ledger
+}
+
+// IngestEnabled 报告回灌票据防护是否就绪。
+func (s *Service) IngestEnabled() bool {
+	return s.ingestSigner != nil && s.ingestLedger != nil
+}
 
 // audit 只写结构化字段，绝不把票据/密文/GPS/二维码/二课响应体放进任何字段
 // （规格 §3.4 / §3.6、ADR-0001 第 4 条）。审计是旁路：写库失败被吞、不影响业务。

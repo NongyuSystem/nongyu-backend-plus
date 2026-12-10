@@ -14,6 +14,8 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -52,6 +54,13 @@ type cacheMissResponse struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Recipe  Recipe `json:"recipe"`
+	// IngestToken 是回灌票据：客户端把配方取到的数据提交回来时必须带上。
+	//
+	// 只在「该 dataType 允许回灌」且票据层已启用时出现，否则为空串。
+	// 空串表示该 dataType 不支持回灌（例如纯字典类），客户端不必提交。
+	IngestToken string `json:"ingestToken,omitempty"`
+	// IngestTTLSeconds 是票据剩余有效秒数，供客户端提前判断能否完成提交。
+	IngestTTLSeconds int `json:"ingestTTLSeconds,omitempty"`
 }
 
 // dataTypeFromPath 从 URL 取并校验 dataType。
@@ -238,11 +247,123 @@ func (s *Service) cacheMiss(ctx context.Context, userID string, dt DataType) (ca
 		result = "ok_with_token"
 	}
 	s.audit(ctx, userID, "secondclass.recipe_issue", result, string(dt))
-	return cacheMissResponse{
+
+	resp := cacheMissResponse{
 		Code:    "cache_miss",
 		Message: "没有可用缓存，请按配方取数后自愿回传",
 		Recipe:  recipe,
-	}, nil
+	}
+
+	// 只给「允许回灌」的 dataType 签票据。
+	//
+	// 为什么要按 dataType 区分：像 actTypeDict 这种纯字典，回灌对内容流
+	// 没有意义，签发票据只是扩大攻击面。actList 是唯一真正要回灌到
+	// feed_items 的类型（活动列表 → 内容流）。
+	if s.shouldIssueIngestTicket(dt) {
+		token, claims, err := s.issueIngestTicket(ctx, userID, dt)
+		if err != nil {
+			// 签票失败不影响下发配方：客户端仍能取数，只是不能回灌。
+			// 这比「因为签不出票就让整个请求失败」更可用。
+			s.logger.Warn("回灌票据签发失败，本次不下发票据",
+				"dataType", string(dt), "userID", userID, "err", err.Error())
+		} else {
+			resp.IngestToken = token
+			resp.IngestTTLSeconds = int(time.Until(time.Unix(claims.EXP, 0)).Seconds())
+			s.audit(ctx, userID, "secondclass.ingest_ticket_issue", "ok",
+				claims.Nonce[:8])
+		}
+	}
+
+	return resp, nil
+}
+
+// ingestEligibleTypes 是允许回灌的 dataType 白名单。
+//
+// 目前只有 actList：它是唯一会写进内容流（feed_items）的二课数据。
+// 将来若要回灌活动详情，应改为「actDetail 也回灌」，并同时改
+// feed 侧的入库路径——不能只在这里加一个名字。
+var ingestEligibleTypes = map[DataType]bool{
+	DataTypeActList: true,
+}
+
+// shouldIssueIngestTicket 判断该 dataType 是否应签发票据。
+func (s *Service) shouldIssueIngestTicket(dt DataType) bool {
+	if !s.IngestEnabled() {
+		return false
+	}
+	return ingestEligibleTypes[dt]
+}
+
+// issueIngestTicket 签发票据并登记到账本。
+//
+// 顺序是「先签发→再登记」：若登记失败，返回错误让调用方不下发票据。
+// 反过来先登记后签发则可能留下「账本里有但客户端拿不到」的孤儿记录。
+func (s *Service) issueIngestTicket(ctx context.Context, userID string,
+	dt DataType) (string, ingestTicketClaims, error) {
+	now := s.clock.Now()
+	token, claims, err := s.ingestSigner.Issue(userID, string(dt), now)
+	if err != nil {
+		return "", ingestTicketClaims{}, err
+	}
+	if err := s.ingestLedger.Issue(claims.Nonce, userID, string(dt),
+		now, time.Unix(claims.EXP, 0)); err != nil {
+		return "", ingestTicketClaims{}, err
+	}
+	return token, claims, nil
+}
+
+// IssueIngestTicket 签发票据并登记到账本（导出给集成测试走真实路径）。
+//
+// 为什么要导出：测试若自己复制一份签名算法，会出现「测试通过但线上不通」，
+// 而那种问题从测试结果上完全看不出来。让测试调同一个函数才能真正验证。
+func (s *Service) IssueIngestTicket(userID string, dt DataType) (string, int, error) {
+	token, claims, err := s.issueIngestTicket(context.Background(), userID, dt)
+	if err != nil {
+		return "", 0, err
+	}
+	ttl := int(time.Until(time.Unix(claims.EXP, 0)).Seconds())
+	return token, ttl, nil
+}
+
+// ConsumeIngestTicket 校验并消费一张回灌票据。
+//
+// 返回票据绑定的 dataType（调用方需确认与本次回灌的数据类型一致），
+// 以及票据的 nonce（调用方消费后用它回填条数）。
+//
+// 校验顺序刻意从「不查库」到「查库」：
+//  1. 签名与格式    —— 纯计算，最快，能挡掉绝大多数垃圾
+//  2. 绑定用户      —— 纯比较，挡挪用
+//  3. 绑定数据类型  —— 纯比较，挡跨类型使用
+//  4. 一次性与过期  —— 需要查库，放最后
+//
+// 这样恶意请求尽量在前三步被挡掉，不打数据库。
+func (s *Service) ConsumeIngestTicket(token, userID string) (nonce, dataType string, err error) {
+	if !s.IngestEnabled() {
+		return "", "", ErrIngestTicketMissing
+	}
+	if strings.TrimSpace(token) == "" {
+		return "", "", ErrIngestTicketMissing
+	}
+
+	claims, err := s.ingestSigner.Verify(token)
+	if err != nil {
+		return "", "", err
+	}
+	if claims.UID != userID {
+		return "", "", ErrIngestTicketUser
+	}
+
+	ledgerUser, err := s.ingestLedger.Consume(claims.Nonce, s.clock.Now())
+	if err != nil {
+		return "", "", err
+	}
+	// 账本里的 user_id 与票据里的 uid 必须一致。
+	// 两者都来自签发时刻，正常必然相同；不同说明账本被改过，保守拒绝。
+	if ledgerUser != claims.UID {
+		return "", "", ErrIngestTicketInvalid
+	}
+
+	return claims.Nonce, claims.DT, nil
 }
 
 // envelopeOf 把缓存快照翻成对外信封。

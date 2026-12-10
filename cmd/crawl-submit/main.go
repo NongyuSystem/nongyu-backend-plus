@@ -90,7 +90,9 @@ func main() {
 		if end > len(req.Activities) {
 			end = len(req.Activities)
 		}
-		res, err := svc.SubmitActivities(ctx, req.Activities[start:end])
+		// 爬虫是**受信来源**：不使用回灌票据（票据约束的是客户端提交），
+		// userID 传 0、via 标为 crawler，与用户回灌在库里可区分。
+		res, err := svc.SubmitActivities(ctx, 0, feed.ViaCrawler, req.Activities[start:end])
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "回灌第 %d~%d 条失败: %v\n", start, end, err)
 			os.Exit(1)

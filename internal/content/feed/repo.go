@@ -14,7 +14,29 @@ type Repo interface {
 	//
 	// 幂等的意义：同一个源对象重复同步只更新不新增。
 	// 这是「客户端反复回灌同一批数据」不产生重复条目的根。
+	//
+	// **只用于可信来源**（帖子/公告这类本仓自己管理的对象，源对象被编辑时
+	// 应该跟着变）。客户端回灌必须用 InsertOnly——见下面的理由。
 	Upsert(ctx context.Context, it *Item) error
+
+	// InsertOnly 只新增、不覆盖：已存在时不做任何修改，只累加 conflict_count。
+	//
+	// ## 为什么回灌不能用 Upsert
+	//
+	// 回灌内容全部来自客户端，后端零出站、无法核实真伪。用 Upsert 的话，
+	// 谁先写入谁定内容——第二个人提交同一个 upstream id 就能**改写**
+	// 已有条目的标题、时间、正文、联系方式。攻击者只需一次提交，
+	// 就能把一条真实活动改成「免费领钱，加群 X」。
+	//
+	// InsertOnly 把「首次入库」变成不可撤销的事实：投毒一次只能污染一条
+	// 且无法反复改写。代价是官方改了活动信息我们同步不到——这个代价
+	// 由管理员人工核对补上（见 ReviewStatus）。
+	//
+	// 返回 (inserted, conflictCount)：
+	//   - inserted=true  本次是新增
+	//   - inserted=false 已存在，本次被忽略（内容一字未改）
+	//   - conflictCount 该条目累计被重复提交的次数
+	InsertOnly(ctx context.Context, it *Item) (inserted bool, conflictCount int, err error)
 
 	// List 按 Query 取一页。
 	//

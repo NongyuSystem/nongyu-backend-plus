@@ -135,6 +135,34 @@ type Item struct {
 	// Sponsored 标记推广内容（广告）。客户端据此渲染「推广」角标，
 	// 也便于将来做「屏蔽广告」的开关。
 	Sponsored bool
+
+	// ── 来源追踪与核对（防回灌污染，migrations/0024）────────
+	//
+	// 这三个字段回答「这条是谁弄进来的、可不可信」。
+	// 回灌内容来自客户端、后端无法核实，所以必须能追溯。
+
+	// FirstSubmittedBy 是首次把这条写进流的用户 id。
+	//
+	// 0 表示非用户提交（爬虫导入、管理端创建）。用 0 而不是指针：
+	// 0 不是合法 user id，语义清晰且不引入 nil 判断。
+	FirstSubmittedBy int64
+
+	// FirstSubmittedVia 是首次入库途径：ingest（客户端回灌）/
+	// crawler（爬虫导入）/ admin（管理端）。空表示未知（历史数据）。
+	FirstSubmittedVia string
+
+	// ConflictCount 是该条目被重复提交但被忽略的次数。
+	//
+	// 非 0 是抽查的最强信号：一条正常活动不会被很多人重复提交，
+	// 被反复提交往往意味着有人在试图改动它。
+	ConflictCount int
+
+	// ReviewStatus 是管理员核对状态：pending / verified / suspicious。
+	ReviewStatus string
+
+	// ReviewedBy / ReviewedAt 记录是谁在什么时候核对的（审计用）。
+	ReviewedBy int64
+	ReviewedAt *time.Time
 }
 
 // 流相关错误。
@@ -143,6 +171,36 @@ var (
 	ErrInvalidItem   = errors.New("feed: 内容条目非法")
 	ErrNotFound      = errors.New("feed: 内容不存在")
 )
+
+// 首次入库途径（写进 feed_items.first_submitted_via）。
+//
+// 这个值决定「这条内容有多可信」：admin/crawler 是我们自己弄进来的，
+// ingest 是用户声称的。管理员抽样核对时按它分优先级。
+const (
+	// ViaIngest 是客户端回灌（需回灌票据，内容未经核实）。
+	ViaIngest = "ingest"
+	// ViaCrawler 是爬虫导入（我们自己的账号抓的，可信度较高）。
+	ViaCrawler = "crawler"
+	// ViaAdmin 是管理端创建/导入。
+	ViaAdmin = "admin"
+)
+
+// 管理员核对状态（写进 feed_items.review_status）。
+const (
+	// ReviewPending 是待核对：新入流的内容默认状态，
+	// 也是随机抽样池的入选条件。
+	ReviewPending = "pending"
+	// ReviewVerified 是已核实：管理员确认与上游一致。
+	ReviewVerified = "verified"
+	// ReviewSuspicious 是可疑：管理员发现内容与上游不符。
+	//
+	// 可疑条目不物理删除也不自动下架——交由管理员决定是改还是删。
+	// 自动下架会让「误判」变成不可逆事故。
+	ReviewSuspicious = "suspicious"
+)
+
+// reviewStatusPending 是内部短别名，供 submit 路径使用。
+const reviewStatusPending = ReviewPending
 
 // Validate 校验并规范化一条待写入的流内容。
 //

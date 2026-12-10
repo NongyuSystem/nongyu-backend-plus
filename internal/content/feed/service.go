@@ -26,6 +26,17 @@ type Service struct {
 	affinity AffinityRepo
 	profiles ProfileProvider
 	keywords KeywordProvider
+
+	// tickets 是回灌票据验证器（装配层注入）。
+	//
+	// nil 表示未装配 —— 此时回灌端点一律拒绝（fail-closed）。
+	// 宁可让回灌功能不可用，也不能在无票据校验的情况下
+	// 放开「任意登录用户可灌任意内容」。
+	tickets IngestTicketVerifier
+
+	// reviewRepo 是管理端核对所需的存储（装配层注入）。
+	// nil 表示未启用 —— 核对端点返回 503，不影响内容流本身。
+	reviewRepo ReviewRepo
 }
 
 // New 构造 Service。
@@ -34,6 +45,20 @@ func New(repo Repo) *Service {
 		panic("feed: New 需要非 nil 的 Repo")
 	}
 	return &Service{repo: repo, now: time.Now}
+}
+
+// WithReview 注入管理端核对存储。
+func (s *Service) WithReview(r ReviewRepo) *Service {
+	s.reviewRepo = r
+	return s
+}
+
+// WithIngestTickets 注入回灌票据验证器。
+//
+// 不注入时回灌端点返回 503：功能未就绪比功能不安全好。
+func (s *Service) WithIngestTickets(v IngestTicketVerifier) *Service {
+	s.tickets = v
+	return s
 }
 
 // WithClock 注入时钟（测试用）。

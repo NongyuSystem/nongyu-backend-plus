@@ -56,11 +56,95 @@ func Register(r gin.IRouter, svc *Service) {
 // activities 直接复用 ActivityInput：字段名与上游 actList 对齐，
 // 客户端只需把解析结果原样塞进来。
 type submitActivitiesRequest struct {
+	// IngestToken 是 cacheMiss 下发的回灌票据（严格一次性）。
+	//
+	// 必填。没有它就无法追溯「这批内容是谁提交的」，也无法阻止
+	// 一次票据被无限复用去灌库。
+	IngestToken string `json:"ingestToken"`
+
 	Activities []ActivityInput `json:"activities"`
+}
+
+// IngestTicketVerifier 校验并消费回灌票据。
+//
+// 由 secondclass.Service 适配实现（见 app 装配层的 feedIngestVerifier）。
+// 定义在这里而不是 import school/secondclass，是为了让 feed 这个通用内容域
+// 不依赖具体学校域 —— 将来接第二个学校的二课只需换一个实现。
+type IngestTicketVerifier interface {
+	// ConsumeIngestTicket 校验并一次性消费票据。
+	//
+	// 返回票据绑定的 dataType（调用方需确认是 actList）。
+	ConsumeIngestTicket(token, userID string) (dataType string, err error)
+}
+
+// consumeTicket 校验并消费票据，返回 nil 表示通过。
+func consumeTicket(svc *Service, token, userID string) error {
+	if svc.tickets == nil {
+		// 未装配票据验证器：拒绝而不是放行。
+		return ErrTicketsUnavailable
+	}
+	if strings.TrimSpace(token) == "" {
+		return ErrTicketMissing
+	}
+	dt, err := svc.tickets.ConsumeIngestTicket(token, userID)
+	if err != nil {
+		return err
+	}
+	// 票据只允许用于 actList 回灌。别的 dataType 的票据拿到这里来用
+	// 说明客户端搞错了，或者是跨类型挪用的尝试。
+	if dt != IngestDataTypeActList {
+		return ErrTicketWrongScope
+	}
+	return nil
+}
+
+// 票据相关错误（feed 侧口径）。
+var (
+	ErrTicketsUnavailable = errors.New("feed: 回灌票据验证器未装配")
+	ErrTicketMissing      = errors.New("feed: 缺少回灌票据")
+	ErrTicketExpired      = errors.New("feed: 回灌票据已过期")
+	ErrTicketUsed         = errors.New("feed: 回灌票据已被使用")
+	ErrTicketInvalid      = errors.New("feed: 回灌票据无效")
+	ErrTicketWrongUser    = errors.New("feed: 回灌票据不属于当前用户")
+	ErrTicketWrongScope   = errors.New("feed: 回灌票据不适用于该操作")
+)
+
+// IngestDataTypeActList 是允许回灌的 dataType 名。
+//
+// 与 secondclass.DataTypeActList 的值一致，但**不 import 那个包**：
+// 这里只依赖字符串契约，改二课侧名字时两边一起改（有测试守着）。
+const IngestDataTypeActList = "actList"
+
+// ticketErrorView 把票据错误映射成对外错误码与文案。
+func ticketErrorView(err error) (code, msg string) {
+	switch {
+	case errors.Is(err, ErrTicketsUnavailable):
+		return "ingest_unavailable", "回灌功能未启用"
+	case errors.Is(err, ErrTicketMissing):
+		return "ingest_ticket_missing", "缺少回灌票据（请先调用 cache_miss 获取配方）"
+	case errors.Is(err, ErrTicketExpired):
+		return "ingest_ticket_expired", "回灌票据已过期，请重新获取配方"
+	case errors.Is(err, ErrTicketUsed):
+		return "ingest_ticket_used", "回灌票据已被使用（一次性）"
+	case errors.Is(err, ErrTicketWrongUser):
+		return "ingest_ticket_invalid", "回灌票据不属于当前用户"
+	case errors.Is(err, ErrTicketWrongScope):
+		return "ingest_ticket_invalid", "回灌票据不适用于该操作"
+	default:
+		return "ingest_ticket_invalid", "回灌票据无效"
+	}
 }
 
 func submitActivitiesHandler(svc *Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		userID, ok := userIDOf(c)
+		if !ok {
+			c.JSON(http.StatusUnauthorized, errorResponse{
+				Code: "unauthorized", Message: "需要登录",
+			})
+			return
+		}
+
 		var req submitActivitiesRequest
 		// 上限 1 MiB：单页 20 条约几十 KB，留足余量。
 		// 用 MaxBytesReader 在读取层就截断，不先读进内存再判长度。
@@ -72,7 +156,18 @@ func submitActivitiesHandler(svc *Service) gin.HandlerFunc {
 			return
 		}
 
-		res, err := svc.SubmitActivities(c.Request.Context(), req.Activities)
+		// 票据校验是硬门槛：没有有效票据一律拒绝。
+		//
+		// 这一步挡掉的是「任意登录用户无限灌库」——票据必须先从
+		// cacheMiss 拿到，15 分钟有效、严格一次性。
+		userIDStr := strconv.FormatInt(userID, 10)
+		if err := consumeTicket(svc, req.IngestToken, userIDStr); err != nil {
+			code, msg := ticketErrorView(err)
+			c.JSON(http.StatusForbidden, errorResponse{Code: code, Message: msg})
+			return
+		}
+
+		res, err := svc.SubmitActivities(c.Request.Context(), userID, ViaIngest, req.Activities)
 		if err != nil {
 			if errors.Is(err, ErrTooManyActivities) {
 				c.JSON(http.StatusBadRequest, errorResponse{

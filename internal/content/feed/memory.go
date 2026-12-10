@@ -66,6 +66,42 @@ func (r *MemoryRepo) Upsert(_ context.Context, it *Item) error {
 	return nil
 }
 
+// InsertOnly 只新增不覆盖，语义与 PG 实现一致（见 store/feed_pg.go）。
+//
+// 内存实现与 PG 必须逐字对齐：任何一处语义不同，
+// 测试（跑内存）与线上（跑 PG）就会分叉。
+func (r *MemoryRepo) InsertOnly(_ context.Context, it *Item) (bool, int, error) {
+	if it == nil {
+		return false, 0, ErrInvalidItem
+	}
+	if err := it.Validate(); err != nil {
+		return false, 0, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	// 已存在：只累加冲突计数，内容一个字都不改。
+	for id, existing := range r.items {
+		if existing.SourceType == it.SourceType && existing.SourceID == it.SourceID {
+			existing.ConflictCount++
+			it.ID = id
+			it.ConflictCount = existing.ConflictCount
+			return false, existing.ConflictCount, nil
+		}
+	}
+
+	r.nextID++
+	cp := *it
+	cp.ID = r.nextID
+	if cp.ReviewStatus == "" {
+		cp.ReviewStatus = "pending"
+	}
+	r.items[cp.ID] = &cp
+	it.ID = cp.ID
+	it.ConflictCount = cp.ConflictCount
+	return true, cp.ConflictCount, nil
+}
+
 // List 按 Query 取一页，排序与过滤与 PG 实现一致。
 //
 // 分层规则见 layer.go 的 LayerOf / ShouldShow：

@@ -112,8 +112,14 @@ type ActivityInput struct {
 
 // SubmitActivitiesResult 是回灌结果。
 type SubmitActivitiesResult struct {
-	// Accepted 成功入库条数。
+	// Accepted 成功**新增**的条数。
 	Accepted int `json:"accepted"`
+	// Duplicated 已存在、被忽略的条数（内容一字未改）。
+	//
+	// 与 Accepted 分开而不是合成一个「成功数」：客户端需要知道
+	// 哪些是新增、哪些是别人已经提交过的。重复不代表失败——
+	// 多人同时浏览同一个活动是常态。
+	Duplicated int `json:"duplicated"`
 	// Skipped 因字段不合法被跳过的条数。
 	//
 	// **不整体失败**：单条脏数据不该让整批回灌失败——
@@ -125,8 +131,18 @@ type SubmitActivitiesResult struct {
 
 // SubmitActivities 把客户端解析好的二课活动批量入流。
 //
-// 幂等：同一 upstream id 重复提交只更新不新增（按 (source,id) upsert）。
-func (s *Service) SubmitActivities(ctx context.Context, in []ActivityInput) (SubmitActivitiesResult, error) {
+// ## 防污染的三条约束（维护者 2026-12-10 拍板）
+//
+//  1. **必须带有效回灌票据**：票据由 cacheMiss 下发，绑定签发者与 dataType，
+//     严格一次性。校验在 SubmitActivitiesWithTicket 里做，本函数是它的内核。
+//  2. **只新增、不覆盖**：同 upstream id 重复提交一律忽略（用 InsertOnly）。
+//     谁先写入谁定内容，后手无法改写已有条目。
+//  3. **记录来源**：每行记 first_submitted_by / via，并累加 conflict_count，
+//     供管理员抽样核对。
+//
+// 参数 userID 会写进 first_submitted_by；crawler 导入时传 0。
+func (s *Service) SubmitActivities(ctx context.Context, userID int64,
+	via string, in []ActivityInput) (SubmitActivitiesResult, error) {
 	var res SubmitActivitiesResult
 
 	if len(in) == 0 {
@@ -138,7 +154,7 @@ func (s *Service) SubmitActivities(ctx context.Context, in []ActivityInput) (Sub
 	}
 
 	for _, a := range in {
-		if err := s.submitOneActivity(ctx, a, &res); err != nil {
+		if err := s.submitOneActivity(ctx, userID, via, a, &res); err != nil {
 			return res, err
 		}
 	}
@@ -149,7 +165,10 @@ func (s *Service) SubmitActivities(ctx context.Context, in []ActivityInput) (Sub
 //
 // 校验失败时**记 skipped 并继续**，不中断整批。
 // 返回 error 只用于真正的存储层故障。
-func (s *Service) submitOneActivity(ctx context.Context, a ActivityInput, res *SubmitActivitiesResult) error {
+//
+// userID / via 用于溯源：写进 first_submitted_by 与 first_submitted_via。
+func (s *Service) submitOneActivity(ctx context.Context, userID int64, via string,
+	a ActivityInput, res *SubmitActivitiesResult) error {
 	skip := func(reason string) error {
 		res.Skipped++
 		// 只保留前 5 条原因，避免脏数据把响应撑爆。
@@ -294,10 +313,27 @@ func (s *Service) submitOneActivity(ctx context.Context, a ActivityInput, res *S
 		return skip(fmt.Sprintf("id=%s 构造失败：%v", idStr, err))
 	}
 
-	if err := s.repo.Upsert(ctx, it); err != nil {
+	// 溯源字段：谁、通过什么途径把这条弄进来的。
+	it.FirstSubmittedBy = userID
+	it.FirstSubmittedVia = via
+	it.ReviewStatus = reviewStatusPending
+
+	// **InsertOnly 而不是 Upsert**：见 Repo.InsertOnly 的注释。
+	// 一句话：回灌内容无法核实真伪，用 Upsert 会让后手能改写已有条目。
+	inserted, conflicts, err := s.repo.InsertOnly(ctx, it)
+	if err != nil {
 		// 存储层故障：这是真故障，向上返回。
 		return fmt.Errorf("feed: 写入 id=%s 失败：%w", idStr, err)
 	}
-	res.Accepted++
+	if inserted {
+		res.Accepted++
+	} else {
+		res.Duplicated++
+		// 冲突计数只记前几条，避免响应被重复项撑大。
+		if len(res.Reasons) < 5 && conflicts > 0 {
+			res.Reasons = append(res.Reasons,
+				fmt.Sprintf("id=%s 已存在，本次忽略（累计冲突 %d 次）", idStr, conflicts))
+		}
+	}
 	return nil
 }

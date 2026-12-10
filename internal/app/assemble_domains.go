@@ -49,6 +49,7 @@ import (
 	"nongyu-backend-plus/internal/school/jiaowu"
 	"nongyu-backend-plus/internal/school/presence"
 	"nongyu-backend-plus/internal/school/secondclass"
+	scstore "nongyu-backend-plus/internal/school/secondclass/store"
 	"nongyu-backend-plus/internal/school/sites"
 	"nongyu-backend-plus/internal/school/tasks"
 	"nongyu-backend-plus/internal/server"
@@ -295,6 +296,24 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		Logger: logger,
 		Audit:  auditStore,
 	})
+
+	// ── 回灌票据：防「任意登录用户灌任意内容」 ───────────────────
+	//
+	// 票据由 cacheMiss 下发（见 secondclass.cacheMiss），回灌时必须带上。
+	// 严格一次性、15 分钟有效、绑定签发者。
+	//
+	// 需要：masterKey（派生票据密钥）+ ledger（一次性消费判定）。
+	// ledger 落 PG 而不是 Redis——缓存层在未配 Redis 时降级为空，
+	// 那时「一次性」无法保证；落库后即使没有缓存也挡得住重放。
+	if cfg.AuthKey != "" && pgPool != nil {
+		ledger := scstore.NewIngestTicketPGRepo(pgPool)
+		secondclassSvc.BindIngest([]byte(cfg.AuthKey), ledger)
+		logger.Info("二课回灌票据已启用：一次性 + 15 分钟有效 + 绑定签发者")
+	} else {
+		logger.Warn("二课回灌票据未启用：回灌端点将一律拒绝",
+			"has_auth_key", cfg.AuthKey != "", "has_pg", pgPool != nil)
+	}
+
 	// 写类配方端点：无条件可用。没配 Redis 时客户端仍能拿到「怎么请求」的配方。
 	secondclass.RegisterRecipe(engine, secondclassSvc)
 
@@ -446,10 +465,21 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 					fallbk: newMemoryKeywordProvider(),
 				},
 			})
+			// 回灌票据验证：把二课域的票据能力接到内容流。
+			// 未启用票据时 feed 侧会拒绝所有回灌（fail-closed）。
+			if secondclassSvc.IngestEnabled() {
+				feedSvc = feedSvc.WithIngestTickets(
+					feedIngestVerifier{svc: secondclassSvc})
+			}
+			// 管理端核对：随机抽 + 人工确认（后端不出站）。
+			feedSvc = feedSvc.WithReview(feedstore.NewReviewPGRepo(pgPool))
+
 			feed.Register(engine, feedSvc)
 			feed.RegisterAffinity(engine, feedSvc)
-			logger.Info("内容流已装配：GET /feed + GET /feed/:id + POST /feed/secondclass/activities + 画像 4 条",
-				"store", "postgres", "search_index", feedRepo.TrgmReady())
+			feed.RegisterReview(engine, feedSvc)
+			logger.Info("内容流已装配：GET /feed + GET /feed/:id + POST /feed/secondclass/activities + 画像 4 条 + 核对 2 条",
+				"store", "postgres", "search_index", feedRepo.TrgmReady(),
+				"ingest_ticket", secondclassSvc.IngestEnabled())
 		}
 	} else {
 		feedSvc = feed.New(feed.NewMemoryRepo()).WithClock(clock.Now)

@@ -17,6 +17,9 @@ import (
 	"time"
 )
 
+// testSubmitUserID 是测试用的提交者 id（非 0，便于断言溯字段被写进去）。
+const testSubmitUserID int64 = 4242
+
 func newSubmitService() (*Service, *MemoryRepo) {
 	base := time.Date(2018, 4, 19, 23, 0, 0, 0, time.Local)
 	repo := NewMemoryRepo().WithClock(func() time.Time { return base })
@@ -44,7 +47,7 @@ func TestSubmitRealActivity(t *testing.T) {
 	svc, repo := newSubmitService()
 	ctx := context.Background()
 
-	res, err := svc.SubmitActivities(ctx, []ActivityInput{realActivity()})
+	res, err := svc.SubmitActivities(ctx, testSubmitUserID, ViaIngest, []ActivityInput{realActivity()})
 	if err != nil {
 		t.Fatalf("提交失败：%v", err)
 	}
@@ -85,7 +88,7 @@ func TestSubmitIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 
 	for i := 0; i < 3; i++ {
-		if _, err := svc.SubmitActivities(ctx, []ActivityInput{realActivity()}); err != nil {
+		if _, err := svc.SubmitActivities(ctx, testSubmitUserID, ViaIngest, []ActivityInput{realActivity()}); err != nil {
 			t.Fatalf("第 %d 次提交失败：%v", i+1, err)
 		}
 	}
@@ -109,7 +112,7 @@ func TestSubmitSkipsBadRowButKeepsOthers(t *testing.T) {
 	bad := realActivity()
 	bad.UpstreamID = "not-a-number"
 
-	res, err := svc.SubmitActivities(ctx, []ActivityInput{bad, good})
+	res, err := svc.SubmitActivities(ctx, testSubmitUserID, ViaIngest, []ActivityInput{bad, good})
 	if err != nil {
 		t.Fatalf("单条脏数据不该让整批失败：%v", err)
 	}
@@ -134,7 +137,7 @@ func TestSubmitRejectsMissingID(t *testing.T) {
 	a := realActivity()
 	a.UpstreamID = ""
 
-	res, err := svc.SubmitActivities(context.Background(), []ActivityInput{a})
+	res, err := svc.SubmitActivities(context.Background(), testSubmitUserID, ViaIngest, []ActivityInput{a})
 	if err != nil {
 		t.Fatalf("不该报错：%v", err)
 	}
@@ -149,7 +152,7 @@ func TestSubmitRejectsMissingTitle(t *testing.T) {
 	a := realActivity()
 	a.Title = "  "
 
-	res, _ := svc.SubmitActivities(context.Background(), []ActivityInput{a})
+	res, _ := svc.SubmitActivities(context.Background(), testSubmitUserID, ViaIngest, []ActivityInput{a})
 	if res.Skipped != 1 {
 		t.Fatalf("缺标题应跳过，实际 skipped=%d", res.Skipped)
 	}
@@ -163,7 +166,7 @@ func TestSubmitSkipsUnparsableStartTime(t *testing.T) {
 	a := realActivity()
 	a.StartTime = "2026-12-10T06:30:00+08:00" // 非实测格式
 
-	res, _ := svc.SubmitActivities(context.Background(), []ActivityInput{a})
+	res, _ := svc.SubmitActivities(context.Background(), testSubmitUserID, ViaIngest, []ActivityInput{a})
 	if res.Skipped != 1 {
 		t.Fatalf("startTime 格式不符应跳过，实际 skipped=%d accepted=%d",
 			res.Skipped, res.Accepted)
@@ -180,7 +183,7 @@ func TestSubmitKeepsItemWhenSignupEndMissing(t *testing.T) {
 	a := realActivity()
 	a.SignupEndTime = "" // 上游部分活动可能没有
 
-	res, err := svc.SubmitActivities(ctx, []ActivityInput{a})
+	res, err := svc.SubmitActivities(ctx, testSubmitUserID, ViaIngest, []ActivityInput{a})
 	if err != nil {
 		t.Fatalf("不该报错：%v", err)
 	}
@@ -203,7 +206,7 @@ func TestSubmitUsesEndTimeAsExpires(t *testing.T) {
 	svc, repo := newSubmitService()
 	ctx := context.Background()
 
-	res, _ := svc.SubmitActivities(ctx, []ActivityInput{realActivity()})
+	res, _ := svc.SubmitActivities(ctx, testSubmitUserID, ViaIngest, []ActivityInput{realActivity()})
 	if res.Accepted != 1 {
 		t.Fatalf("应接受 1 条，实际 %d", res.Accepted)
 	}
@@ -226,7 +229,7 @@ func TestSubmitRejectsTooMany(t *testing.T) {
 		many[i].UpstreamID = itoaTest(int64(i + 1))
 	}
 
-	_, err := svc.SubmitActivities(context.Background(), many)
+	_, err := svc.SubmitActivities(context.Background(), testSubmitUserID, ViaIngest, many)
 	if err == nil {
 		t.Fatal("超上限必须报错")
 	}
@@ -238,7 +241,7 @@ func TestSubmitRejectsTooMany(t *testing.T) {
 // TestSubmitEmptyReturnsZero 验证空提交返回零值且不报错。
 func TestSubmitEmptyReturnsZero(t *testing.T) {
 	svc, _ := newSubmitService()
-	res, err := svc.SubmitActivities(context.Background(), nil)
+	res, err := svc.SubmitActivities(context.Background(), testSubmitUserID, ViaIngest, nil)
 	if err != nil {
 		t.Fatalf("空提交不该报错：%v", err)
 	}

@@ -74,8 +74,9 @@ func (r *FeedPGRepo) Upsert(ctx context.Context, it *feed.Item) error {
 INSERT INTO feed_items (
     source_type, source_id, title, summary, cover_url,
     feed_at, pinned, expires_at, signup_end_at, search_text, payload,
-    created_at, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)
+    created_at, updated_at,
+    first_submitted_by, first_submitted_via
+) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13,$14)
 ON CONFLICT (source_type, source_id) DO UPDATE SET
     title         = EXCLUDED.title,
     summary       = EXCLUDED.summary,
@@ -89,6 +90,9 @@ ON CONFLICT (source_type, source_id) DO UPDATE SET
     updated_at    = $12
     -- created_at 刻意不在 SET 列表里：它是「首次进入流」的锚点，
     -- 被同步刷新会让「这条内容什么时候上的流」永久失真。
+    --
+    -- first_submitted_by / via 也不在 SET 列表里：它们记录「谁最先弄进来的」，
+    -- 后一次同步覆盖会抹掉溯源信息。新行由 INSERT 填，已有行保持首次的值。
 RETURNING id`
 
 	payload := it.Payload
@@ -96,14 +100,111 @@ RETURNING id`
 		payload = []byte("{}")
 	}
 	now := r.nowFn()
+	var submitter any
+	if it.FirstSubmittedBy > 0 {
+		submitter = it.FirstSubmittedBy
+	}
+	var via any
+	if it.FirstSubmittedVia != "" {
+		via = it.FirstSubmittedVia
+	}
 	err := r.pool.QueryRow(ctx, q,
 		string(it.SourceType), it.SourceID, it.Title, it.Summary, it.CoverURL,
-		it.FeedAt, it.Pinned, it.ExpiresAt, it.SignupEndAt, it.SearchText, payload, now,
+		it.FeedAt, it.Pinned, it.ExpiresAt, it.SignupEndAt, it.SearchText, payload,
+		now, submitter, via,
 	).Scan(&it.ID)
 	if err != nil {
 		return fmt.Errorf("feed: upsert 失败：%w", err)
 	}
 	return nil
+}
+
+// InsertOnly 只新增不覆盖；已存在时只累加 conflict_count。
+//
+// ## 实现要点
+//
+// 难点是「要在一条语句里同时表达『插入成功』与『已存在则累加计数』」。
+// 分两条语句会有竞态（先查存在再决定插入，两步之间被插队）。
+//
+// 用一条 CTE 解决：
+//
+//	ins  : 尝试插入。ON CONFLICT DO NOTHING，冲突时返回零行。
+//	upd  : 若 ins 没返回行（即冲突），把该行的 conflict_count + 1。
+//	最终 SELECT 把两条路径的结果合并，总是返回 (count, conflict_count)。
+//
+// 注意 ins 与 upd 之间不是互斥分支而是「ins 为空才走 upd」——
+// 靠 upd 的 WHERE NOT EXISTS (SELECT 1 FROM ins) 表达。
+func (r *FeedPGRepo) InsertOnly(ctx context.Context, it *feed.Item) (bool, int, error) {
+	if it == nil {
+		return false, 0, feed.ErrInvalidItem
+	}
+	if err := it.Validate(); err != nil {
+		return false, 0, err
+	}
+
+	payload := it.Payload
+	if len(payload) == 0 {
+		payload = []byte("{}")
+	}
+	now := r.nowFn()
+
+	// via 为空时落 NULL（历史/未知来源），不要写成空字符串——
+	// 空串会让「未知」与「管理端」这类语义混在一起。
+	var via any
+	if it.FirstSubmittedVia != "" {
+		via = it.FirstSubmittedVia
+	}
+	var submitter any
+	if it.FirstSubmittedBy > 0 {
+		submitter = it.FirstSubmittedBy
+	}
+	review := it.ReviewStatus
+	if review == "" {
+		review = "pending"
+	}
+
+	const q = `
+WITH ins AS (
+    INSERT INTO feed_items (
+        source_type, source_id, title, summary, cover_url,
+        feed_at, pinned, expires_at, signup_end_at, search_text, payload,
+        created_at, updated_at,
+        first_submitted_by, first_submitted_via, review_status
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$13,$14,$15)
+    ON CONFLICT (source_type, source_id) DO NOTHING
+    RETURNING id, conflict_count, true AS was_inserted
+), upd AS (
+    UPDATE feed_items SET
+        conflict_count = conflict_count + 1,
+        -- 只碰 conflict_count 与 updated_at，**内容字段一个都不改**。
+        -- 这是「不允许覆盖」的落点：即使有人重复提交不同内容，
+        -- 库里那条的标题/时间/正文/联系方式都保持第一次的样子。
+        updated_at = $12
+    WHERE source_type = $1 AND source_id = $2
+      AND NOT EXISTS (SELECT 1 FROM ins)
+    RETURNING id, conflict_count, false AS was_inserted
+)
+SELECT id, conflict_count, was_inserted FROM ins
+UNION ALL
+SELECT id, conflict_count, was_inserted FROM upd`
+
+	var (
+		id          int64
+		confN       int
+		wasInserted bool
+	)
+	err := r.pool.QueryRow(ctx, q,
+		string(it.SourceType), it.SourceID, it.Title, it.Summary, it.CoverURL,
+		it.FeedAt, it.Pinned, it.ExpiresAt, it.SignupEndAt, it.SearchText, payload,
+		now, submitter, via, review,
+	).Scan(&id, &confN, &wasInserted)
+	if err != nil {
+		return false, 0, fmt.Errorf("feed: insert-only 失败：%w", err)
+	}
+
+	it.ID = id
+	it.ConflictCount = confN
+	return wasInserted, confN, nil
 }
 
 // layerExpr 是 SQL 侧的分层表达式，必须与 feed.LayerOf 逐字对应。
