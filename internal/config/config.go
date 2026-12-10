@@ -180,9 +180,9 @@ func Load() (Config, error) {
 		LogLevel:           envOr("LOG_LEVEL", "info"),
 		ShutdownTimeoutSec: envIntOr("SHUTDOWN_TIMEOUT_SEC", 10),
 
-		OutboundPerUserLimit:     envIntOr("OUTBOUND_PER_USER_LIMIT", 10),
+		OutboundPerUserLimit:     envIntOr("OUTBOUND_PER_USER_LIMIT", 30),
 		OutboundPerUserWindowMin: envIntOr("OUTBOUND_PER_USER_WINDOW_MIN", 60),
-		OutboundGlobalLimit:      envIntOr("OUTBOUND_GLOBAL_LIMIT", 60),
+		OutboundGlobalLimit:      envIntOr("OUTBOUND_GLOBAL_LIMIT", 120),
 		OutboundGlobalWindowMin:  envIntOr("OUTBOUND_GLOBAL_WINDOW_MIN", 1),
 		// 缺项有安全默认值：占位密钥 + 5 秒超时 + 空白名单。
 		TicketKey:               envOr("TICKET_KEY", placeholderTicketKey),
