@@ -21,9 +21,11 @@ import (
 
 // DefaultAppTTL / DefaultAdminTTL 是两套会话的默认有效期。
 // App 侧较长（学生不常重登），管理台较短（权限敏感）。
+// MaxAppSessions 是 App 侧单用户允许同时在线的最大会话数，超出时踢掉最老的。
 const (
 	DefaultAppTTL   = 30 * 24 * time.Hour
 	DefaultAdminTTL = 12 * time.Hour
+	MaxAppSessions  = 5
 )
 
 // Service 编排会话生命周期。
@@ -62,8 +64,10 @@ type Issued struct {
 
 // Issue 为某用户签发一条会话。
 //
-// App 侧是**单设备**：签发前先吊销该用户在同一 scope 下的全部旧会话（换设备即顶替）。
-// 管理台同样按 scope 独立，互不影响。
+// 策略分 scope 隔离：
+//   - App 侧（ScopeApp）：允许最多 MaxAppSessions(5) 台设备同时在线；
+//     同 deviceID 重复登录会顶替该设备旧会话，超出上限时踢掉最老的会话。
+//   - 管理台（ScopeAdmin）：权限敏感，仍保持严格单会话（登录即踢掉旧会话）。
 func (s *Service) Issue(ctx context.Context, userID int64, scope platform.SessionScope, deviceID string) (Issued, error) {
 	u, err := s.users.ByID(ctx, userID)
 	if platform.IsNotFound(err) {
@@ -77,9 +81,41 @@ func (s *Service) Issue(ctx context.Context, userID int64, scope platform.Sessio
 		return Issued{}, identity.NewError(identity.CodeUserDisabled, "账号已被禁用")
 	}
 
-	// 单设备：先踢掉同 scope 的旧会话。
-	if _, err := s.sessions.RevokeByUserScope(ctx, userID, scope); err != nil {
-		return Issued{}, identity.WrapError(identity.CodeInternal, "吊销旧会话失败", err)
+	if scope == platform.ScopeAdmin {
+		// 管理台保持严格单会话：签发前先吊销该用户所有旧 admin 会话。
+		if _, err := s.sessions.RevokeByUserScope(ctx, userID, scope); err != nil {
+			return Issued{}, identity.WrapError(identity.CodeInternal, "吊销旧会话失败", err)
+		}
+	} else {
+		// App 侧支持多设备：同 deviceID 先顶替，剩余超出 MaxAppSessions-1 时踢最老的。
+		active, err := s.sessions.ListSessions(ctx, userID, scope, s.clock.Now())
+		if err != nil {
+			return Issued{}, identity.WrapError(identity.CodeInternal, "查询活跃会话失败", err)
+		}
+		kept := make([]platform.Session, 0, len(active))
+		for _, old := range active {
+			if deviceID != "" && old.DeviceID == deviceID {
+				if err := s.sessions.Revoke(ctx, old.ID); err != nil {
+					return Issued{}, identity.WrapError(identity.CodeInternal, "吊销同设备旧会话失败", err)
+				}
+				if s.cache != nil {
+					_ = s.cache.Delete(ctx, old.ID)
+				}
+				continue
+			}
+			kept = append(kept, old)
+		}
+		// ListSessions 按创建时间倒序，尾部是最老的会话。
+		for len(kept) >= MaxAppSessions {
+			oldest := kept[len(kept)-1]
+			kept = kept[:len(kept)-1]
+			if err := s.sessions.Revoke(ctx, oldest.ID); err != nil {
+				return Issued{}, identity.WrapError(identity.CodeInternal, "淘汰超限旧会话失败", err)
+			}
+			if s.cache != nil {
+				_ = s.cache.Delete(ctx, oldest.ID)
+			}
+		}
 	}
 
 	ttl := s.appTTL

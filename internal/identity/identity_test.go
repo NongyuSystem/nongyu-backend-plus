@@ -330,17 +330,47 @@ func TestSession_SingleDeviceAndRevoke(t *testing.T) {
 		t.Fatalf("主体不符：%+v", p)
 	}
 
-	// 换设备登录 → 旧会话应失效（单设备顶替）
+	// 换设备登录 → App 侧允许多设备同时在线，两台设备会话都有效
 	second, err := f.sessionSvc.Issue(ctx, res.User.ID, platform.ScopeApp, "device-B")
 	if err != nil {
 		t.Fatalf("Issue #2: %v", err)
 	}
-	if _, err := f.sessionSvc.Authenticate(ctx, first.SessionID, platform.ScopeApp, "device-A"); identity.CodeOf(err) != identity.CodeSessionExpired {
-		t.Fatalf("旧设备会话应失效，实际 %v", err)
+	if _, err := f.sessionSvc.Authenticate(ctx, first.SessionID, platform.ScopeApp, "device-A"); err != nil {
+		t.Fatalf("多设备模式下旧设备 device-A 会话应仍可用，实际 %v", err)
 	}
-	// 新会话可用
 	if _, err := f.sessionSvc.Authenticate(ctx, second.SessionID, platform.ScopeApp, "device-B"); err != nil {
-		t.Fatalf("新会话应可用：%v", err)
+		t.Fatalf("新设备 device-B 会话应可用：%v", err)
+	}
+
+	// 同设备 device-A 重新登录 → 顶掉 device-A 旧会话，不影响 device-B
+	firstAgain, err := f.sessionSvc.Issue(ctx, res.User.ID, platform.ScopeApp, "device-A")
+	if err != nil {
+		t.Fatalf("Issue device-A again: %v", err)
+	}
+	if _, err := f.sessionSvc.Authenticate(ctx, first.SessionID, platform.ScopeApp, "device-A"); identity.CodeOf(err) != identity.CodeSessionExpired {
+		t.Fatalf("同设备重登后旧会话应失效，实际 %v", err)
+	}
+	if _, err := f.sessionSvc.Authenticate(ctx, firstAgain.SessionID, platform.ScopeApp, "device-A"); err != nil {
+		t.Fatalf("同设备新会话应可用：%v", err)
+	}
+	if _, err := f.sessionSvc.Authenticate(ctx, second.SessionID, platform.ScopeApp, "device-B"); err != nil {
+		t.Fatalf("同设备重登不应影响另一台设备 device-B：%v", err)
+	}
+
+	// 管理台仍保持严格单会话顶替
+	adm1, err := f.sessionSvc.Issue(ctx, res.User.ID, platform.ScopeAdmin, "admin-1")
+	if err != nil {
+		t.Fatalf("Issue admin #1: %v", err)
+	}
+	adm2, err := f.sessionSvc.Issue(ctx, res.User.ID, platform.ScopeAdmin, "admin-2")
+	if err != nil {
+		t.Fatalf("Issue admin #2: %v", err)
+	}
+	if _, err := f.sessionSvc.Authenticate(ctx, adm1.SessionID, platform.ScopeAdmin, "admin-1"); identity.CodeOf(err) != identity.CodeSessionExpired {
+		t.Fatalf("管理台旧会话应被顶替，实际 %v", err)
+	}
+	if _, err := f.sessionSvc.Authenticate(ctx, adm2.SessionID, platform.ScopeAdmin, "admin-2"); err != nil {
+		t.Fatalf("管理台新会话应可用：%v", err)
 	}
 
 	// device 不匹配 → 失效
