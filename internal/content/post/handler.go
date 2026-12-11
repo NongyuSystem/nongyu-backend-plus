@@ -627,7 +627,9 @@ func adminListHandler(svc *Service) gin.HandlerFunc {
 		}
 		// 管理端走 AdminList（跨板块）：与读者侧分开入口，避免
 		// 「误传零值 board 变成看全部」这类静默越权。
-		res, err := svc.AdminList(c.Request.Context(), after, limit)
+		//
+		// status 可选：不传看全量，传 pending 就只看待审帖。
+		res, err := svc.AdminList(c.Request.Context(), after, limit, c.Query("status"))
 		if err != nil {
 			apperr.WriteGin(c, err)
 			return

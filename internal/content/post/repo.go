@@ -35,10 +35,14 @@ type Repo interface {
 
 	// ListAll 是管理端列表：跨板块、与 List 同排序与游标口径。
 	//
-	// 单列一个方法而不是给 List 传「零值 board 表示不过滤」：读者侧与管理侧
-	// 混用一个入口时，很容易出现「管理端误传到零值就变成看全部未删帖」这种
-	// 静默越权；两个方法名把意图写进签名里。
-	ListAll(ctx context.Context, after PageCursor, limit int) ([]*Post, error)
+	// status 为空表示不过滤（管理端要看全量）；非空时只看该状态。
+	// 允许的取值是 StatusPublished / StatusPending / StatusRejected。
+	//
+	// 为什么用参数而不是另立 ListPending 这样的方法：
+	// 读者侧的 ListByAuthor 之所以单列，是因为「传 0 看到全站」是越权；
+	// 而这里调用方**本来就是管理端**，已经看过全站了，按状态筛选
+	// 只是在缩小范围，不存在越权风险。参数化更自然。
+	ListAll(ctx context.Context, after PageCursor, limit int, status string) ([]*Post, error)
 
 	// ListByAuthor 返回某作者自己的帖子（「我的帖子」），与 List 同排序、
 	// 同游标、同「只返回未软删」口径；board 为空表示跨板块。

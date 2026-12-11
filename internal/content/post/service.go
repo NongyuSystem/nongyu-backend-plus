@@ -1086,9 +1086,19 @@ func (s *Service) presign(ctx context.Context, keys []string) []string {
 }
 
 // AdminList 返回管理端列表（不过滤板块，含软删信息由 view 决定）。
-func (s *Service) AdminList(ctx context.Context, after PageCursor, limit int) (ListResult, error) {
+//
+// status 为空表示不过滤（管理员要看全量）；非空时只看该状态，
+// 用于「找出所有待审帖」这类工作流。
+func (s *Service) AdminList(ctx context.Context, after PageCursor, limit int, status string) (ListResult, error) {
+	// 状态取值必须校验：非法值传到底层会让 SQL 静默返回空列表，
+	// 管理员会以为「没有待审帖」而不是「参数写错了」。
+	// 这种「错得不明显」的失败最难排查。
+	if status != "" && !ValidStatus(status) {
+		return ListResult{}, apperr.Errorf(apperr.CodeValidationFailed,
+			"status 取值非法，仅支持 published / pending / rejected")
+	}
 	limit = normalizeLimit(limit)
-	rows, err := s.repo.ListAll(ctx, after, limit)
+	rows, err := s.repo.ListAll(ctx, after, limit, status)
 	if err != nil {
 		return ListResult{}, err
 	}

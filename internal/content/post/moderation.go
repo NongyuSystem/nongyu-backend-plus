@@ -120,6 +120,19 @@ type ModerationWordRepo interface {
 	Delete(ctx context.Context, id int64) error
 }
 
+// ValidStatus 判断 status 是否是合法取值。
+//
+// 用于校验请求参数：非法值若直接传给底层，SQL 会静默返回空列表，
+// 管理员看到的是「没有待审帖」而不是「参数写错了」——这种错得不明显
+// 的失败最难排查。
+func ValidStatus(s string) bool {
+	switch s {
+	case StatusPublished, StatusPending, StatusRejected:
+		return true
+	}
+	return false
+}
+
 // trieNode 是前缀树的一个节点。
 //
 // 用 map[rune]*trieNode 而不是 [26]*trieNode：中文词是 Unicode 码点，

@@ -169,7 +169,7 @@ func TestPostPGRepo_SoftDeleteAndListFilter(t *testing.T) {
 		t.Fatalf("留言板块应只有 %d，实际 %v", c.ID, pgPostIDs(courtyard))
 	}
 
-	all, err := repo.ListAll(ctx, post.PageCursor{}, 0)
+	all, err := repo.ListAll(ctx, post.PageCursor{}, 0, "")
 	if err != nil {
 		t.Fatalf("ListAll: %v", err)
 	}

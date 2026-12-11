@@ -220,13 +220,20 @@ func detailMatches(detail map[string]any, match map[string]string) bool {
 }
 
 // ListAll 实现 post.Repo（管理端：跨板块）。
-func (r *PostMemoryRepo) ListAll(_ context.Context, after post.PageCursor, limit int) ([]*post.Post, error) {
+//
+// status 为空表示不过滤；非空时只看该状态（找待审帖用）。
+func (r *PostMemoryRepo) ListAll(_ context.Context, after post.PageCursor, limit int, status string) ([]*post.Post, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	out := make([]*post.Post, 0, len(r.posts))
 	for _, p := range r.posts {
 		if p.DeletedAt != nil {
+			continue
+		}
+		// 空串不过滤；非空时精确匹配。
+		// 空状态的帖子按 published 处理（与 PG 的 statusOrDefault 一致）。
+		if status != "" && statusOrPublishedMem(p.Status) != status {
 			continue
 		}
 		if !post.AfterCursor(p, after) {
@@ -514,6 +521,18 @@ func (r *PostMemoryRepo) HasReaction(_ context.Context, tt post.TargetType, targ
 }
 
 // ---------- 深拷贝 ----------
+
+// statusOrPublishedMem 把空状态补成 published。
+//
+// 历史数据没写 status 时语义是「正常发布」，按 published 处理才能让
+// 「按状态筛选」在内存实现里与 PG 实现（status 列有 DEFAULT 'published'）
+// 表现一致——否则同一份数据在两种后端下筛出不同结果。
+func statusOrPublishedMem(s string) string {
+	if s == "" {
+		return post.StatusPublished
+	}
+	return s
+}
 
 func clonePost(p *post.Post) *post.Post {
 	cp := *p

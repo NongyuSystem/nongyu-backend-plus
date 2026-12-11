@@ -147,16 +147,20 @@ func (r *PostPGRepo) FindByID(ctx context.Context, id int64) (*post.Post, error)
 
 // List 实现 post.Repo：按板块过滤（零值不过滤）+ publishedAt 倒序 + 游标分页。
 func (r *PostPGRepo) List(ctx context.Context, board post.Board, after post.PageCursor, limit int) ([]*post.Post, error) {
-	if board == "" {
-		return r.ListAll(ctx, after, limit)
-	}
-	return r.listPosts(ctx, after, limit, string(board), 0, true)
+	// 读者侧只看已发布，board 为空也只是「不限板块」而不是「不限状态」。
+	//
+	// 这里**不能**在 board == "" 时转调 ListAll：ListAll 是管理端入口，
+	// 不过滤状态——那样一传空 board 就会把待审帖漏给读者。
+	return r.listPosts(ctx, after, limit, string(board), 0, true, "")
 }
 
 // ListAll 实现 post.Repo：跨板块（管理端）。
-func (r *PostPGRepo) ListAll(ctx context.Context, after post.PageCursor, limit int) ([]*post.Post, error) {
-	// 管理端：要看到待审帖才能处理，所以不过滤状态。
-	return r.listPosts(ctx, after, limit, "", 0, false)
+//
+// status 为空表示不过滤（管理端要看全量）；非空时只看该状态，
+// 用于「找出所有待审帖」这类工作流。
+func (r *PostPGRepo) ListAll(ctx context.Context, after post.PageCursor, limit int, status string) ([]*post.Post, error) {
+	// 管理端：要看到待审帖才能处理，所以 onlyPublished=false。
+	return r.listPosts(ctx, after, limit, "", 0, false, status)
 }
 
 // ListHot 实现 post.Repo：按 hot_score DESC, published_at DESC, id DESC 分页，仅返回未软删行。
@@ -404,7 +408,8 @@ func (r *PostPGRepo) ListByAuthor(ctx context.Context, authorID int64, board pos
 	}
 	// 「我的帖子」：作者要看得到自己没通过审核的帖（含待审与已拒）。
 	// 这是需求里明确要求的——否则用户发完看不到，只会以为坏了。
-	return r.listPosts(ctx, after, limit, string(board), authorID, false)
+	// 空 status：作者的列表不按审核状态筛（要看到全部自己的帖）。
+	return r.listPosts(ctx, after, limit, string(board), authorID, false, "")
 }
 
 // listPosts 是 List / ListAll / ListByAuthor 的共用实现。
@@ -412,7 +417,8 @@ func (r *PostPGRepo) ListByAuthor(ctx context.Context, authorID int64, board pos
 // 三个可选条件都用「参数恒在、条件恒写」的方式承载：
 //   - $1 board：空串表示不过滤；
 //   - $2 authorID：<=0 表示不过滤（ListByAuthor 已在入口挡住 <=0）；
-//   - $3 onlyPublished：为真时只看 status='published'。
+//   - $3 onlyPublished：为真时只看 status='published'；
+//   - $4 status：非空时只看该状态（管理端筛选待审用）。
 //
 // onlyPublished 的取值是**调用方语义**决定的，不是参数化的：
 //   - 读者侧 List：true —— 待审帖不该出现在公开列表；
@@ -422,22 +428,21 @@ func (r *PostPGRepo) ListByAuthor(ctx context.Context, authorID int64, board pos
 // 这样把「谁能看到待审帖」写成调用点的常量，而不是让调用方传一个
 // 可能传错的布尔参数——传错就是越权，且很难在 review 时发现。
 //
-// 游标用**行值比较** (published_at, id) < ($n, $m)：它与
-// ORDER BY published_at DESC, id DESC 是同一个全序，天然满足「严格排在
-// 游标之后」；写成 OR 展开也对，但行值比较让排序键与过滤条件同形状，
-// 改排序时不会只改一半。
-func (r *PostPGRepo) listPosts(ctx context.Context, after post.PageCursor, limit int, board string, authorID int64, onlyPublished bool) ([]*post.Post, error) {
+// status 与 onlyPublished 同时给时按 AND 生效（两个条件都写进 WHERE），
+// 但实际调用不会这么传：onlyPublished 是读者侧，status 是管理端。
+func (r *PostPGRepo) listPosts(ctx context.Context, after post.PageCursor, limit int, board string, authorID int64, onlyPublished bool, status string) ([]*post.Post, error) {
 	sql := `SELECT ` + postColumns + ` FROM posts
 	         WHERE deleted_at IS NULL
 	           AND ($1 = '' OR board = $1)
 	           AND ($2 <= 0 OR author_id = $2)
-	           AND (NOT $3 OR status = 'published')`
-	args := []any{board, authorID, onlyPublished}
+	           AND (NOT $3 OR status = 'published')
+	           AND ($4 = '' OR status = $4)`
+	args := []any{board, authorID, onlyPublished, status}
 
 	if !after.Zero() {
-		// $4/$5 是游标（两个值）。
+		// $5/$6 是游标（两个值）。
 		sql += `
-	           AND (published_at, id) < ($4, $5)`
+	           AND (published_at, id) < ($5, $6)`
 		args = append(args, after.PublishedAt, after.ID)
 	}
 	sql += `
