@@ -77,6 +77,9 @@ type Service struct {
 	clickDedup  ClickDedup
 	presignTTL  time.Duration
 	logger      *slog.Logger
+	// moderator 是发帖的机器审核器。为 nil 时**不审核**（fail-open）：
+	// 审核器故障不该让全站发不出帖，漏掉的由 feed 的事后抽样核对兜底。
+	moderator Moderator
 
 	// ownership 记录「对象 key → 上传者」的归属，用于附件引用校验与清理判定。
 	// 由 New 统一构造，所有 post.New(Options{...}) 调用点无需改动即可获得该能力。
@@ -132,6 +135,27 @@ func (s *Service) ListTypeRules(ctx context.Context) ([]TypeRule, error) {
 		return []TypeRule{}, nil
 	}
 	return rules, nil
+}
+
+// BindModerator 接入机器审核器。未接入时**不审核**（fail-open）。
+//
+// 为什么是 fail-open：审核器不可用时若拦截，全站都发不出帖——
+// 比漏掉几条违规内容严重得多。漏掉的由 feed 的事后抽样核对兜底。
+func (s *Service) BindModerator(m Moderator) {
+	s.moderator = m
+}
+
+// auditModeration 记录一次审核命中（只记日志，不落审计表）。
+//
+// 为什么不进审计表：审核命中的量级与发帖量同阶，进表会让审计流水
+// 被日常噪音淹没。管理员要看命中详情，看帖子本身的 status 与
+// moderation_reason 即可。
+func (s *Service) auditModeration(_ context.Context, p *Post) {
+	if s.logger == nil || p == nil {
+		return
+	}
+	s.logger.Info("帖子机器审核命中，已转待审",
+		"postID", p.ID, "authorID", p.AuthorID, "board", string(p.Board))
 }
 
 // validateDetailFor 按类型规则校验 detail（数据驱动）。
@@ -307,17 +331,39 @@ func (s *Service) Create(ctx context.Context, authorID int64, in CreateInput) (*
 		return nil, err
 	}
 	now := s.clock.Now()
+
+	// 机器审核：命中则存为待审（不对外可见，作者仍能看到）。
+	//
+	// 放在这里而不是 handler：审核是业务规则，不是 HTTP 层职责；
+	// 且将来若有别的发帖入口（导入、活动同步）也会自动受保护。
+	//
+	// moderateOrPublish 在审核器为 nil 时放行（fail-open）——
+	// 审核器故障不该让全站发不出帖。
+	verdict := moderateOrPublish(s.moderator, in.Title, in.Body)
+
 	p := &Post{
 		Board: board, Title: in.Title, Body: in.Body,
 		Attachments: append([]string(nil), in.Attachments...), AuthorID: authorID,
-		Anonymous:   in.Anonymous,
-		Detail:      detail,
-		PublishedAt: now, CreatedAt: now, UpdatedAt: now,
+		Anonymous:        in.Anonymous,
+		Status:           verdict.Status,
+		ModerationReason: verdict.Reason,
+		Detail:           detail,
+		PublishedAt:      now, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.repo.Create(ctx, p); err != nil {
 		return nil, err
 	}
 	s.invalidateBoard(board)
+
+	// 只有已发布的帖才进信息流。
+	//
+	// 待审帖进流会让它在 /feed 里露出来，等于审核形同虚设。
+	// 管理员放行后由管理端操作补进流（见 Approve）。
+	if p.Status != StatusPublished {
+		s.auditModeration(ctx, p)
+		return p, nil
+	}
+
 	// 同步进内容流（旁路：失败不影响发帖结果）。
 	s.fireFeed(func(h FeedHook) {
 		h.PostCreated(ctx, FeedEvent{

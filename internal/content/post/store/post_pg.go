@@ -58,7 +58,7 @@ func NewPostPGRepo(pool *pgxpool.Pool, now func() time.Time) *PostPGRepo {
 const postColumns = `
 	id, board, title, body, attachments, detail, published_at, edited_at,
 	deleted_at, author_id, click_count, like_count, favorite_count, reply_count,
-	hot_score, created_at, updated_at, anonymous`
+	hot_score, created_at, updated_at, anonymous, status, moderation_reason`
 
 // Create 实现 post.Repo。ID / 时间戳由数据库回填后写回入参。
 func (r *PostPGRepo) Create(ctx context.Context, p *post.Post) error {
@@ -84,11 +84,13 @@ func (r *PostPGRepo) Create(ctx context.Context, p *post.Post) error {
 
 	err = r.pool.QueryRow(ctx, `
 		INSERT INTO posts (board, title, body, attachments, detail, author_id,
-		                   anonymous, published_at, edited_at, click_count, like_count,
+		                   anonymous, status, moderation_reason,
+		                   published_at, edited_at, click_count, like_count,
 		                   favorite_count, reply_count, hot_score, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15)
+		VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$17)
 		RETURNING id, published_at, hot_score, created_at, updated_at`,
-		string(p.Board), p.Title, p.Body, attachments, detail, p.AuthorID, p.Anonymous,
+		string(p.Board), p.Title, p.Body, attachments, detail, p.AuthorID,
+		p.Anonymous, statusOrDefault(p.Status), p.ModerationReason,
 		publishedAt, p.EditedAt, p.ClickCount, p.LikeCount,
 		p.FavoriteCount, p.ReplyCount, p.HotScore, now,
 	).Scan(&p.ID, &p.PublishedAt, &p.HotScore, &p.CreatedAt, &p.UpdatedAt)
@@ -148,18 +150,20 @@ func (r *PostPGRepo) List(ctx context.Context, board post.Board, after post.Page
 	if board == "" {
 		return r.ListAll(ctx, after, limit)
 	}
-	return r.listPosts(ctx, after, limit, string(board), 0)
+	return r.listPosts(ctx, after, limit, string(board), 0, true)
 }
 
 // ListAll 实现 post.Repo：跨板块（管理端）。
 func (r *PostPGRepo) ListAll(ctx context.Context, after post.PageCursor, limit int) ([]*post.Post, error) {
-	return r.listPosts(ctx, after, limit, "", 0)
+	// 管理端：要看到待审帖才能处理，所以不过滤状态。
+	return r.listPosts(ctx, after, limit, "", 0, false)
 }
 
 // ListHot 实现 post.Repo：按 hot_score DESC, published_at DESC, id DESC 分页，仅返回未软删行。
 func (r *PostPGRepo) ListHot(ctx context.Context, board post.Board, after post.HotCursor, limit int) ([]*post.Post, error) {
 	sql := `SELECT ` + postColumns + ` FROM posts
 	         WHERE deleted_at IS NULL
+	           AND status = 'published'
 	           AND ($1 = '' OR board = $1)`
 	args := []any{string(board)}
 
@@ -398,31 +402,42 @@ func (r *PostPGRepo) ListByAuthor(ctx context.Context, authorID int64, board pos
 	if authorID <= 0 {
 		return []*post.Post{}, nil
 	}
-	return r.listPosts(ctx, after, limit, string(board), authorID)
+	// 「我的帖子」：作者要看得到自己没通过审核的帖（含待审与已拒）。
+	// 这是需求里明确要求的——否则用户发完看不到，只会以为坏了。
+	return r.listPosts(ctx, after, limit, string(board), authorID, false)
 }
 
 // listPosts 是 List / ListAll / ListByAuthor 的共用实现。
 //
-// 两个可选条件都用「参数恒在、条件恒写」的方式承载：
+// 三个可选条件都用「参数恒在、条件恒写」的方式承载：
 //   - $1 board：空串表示不过滤；
-//   - $2 authorID：<=0 表示不过滤（ListByAuthor 已在入口挡住 <=0）。
+//   - $2 authorID：<=0 表示不过滤（ListByAuthor 已在入口挡住 <=0）；
+//   - $3 onlyPublished：为真时只看 status='published'。
 //
-// 这样 SQL 的 WHERE 形状是固定的，新增条件时不用改写已有占位符序号。
+// onlyPublished 的取值是**调用方语义**决定的，不是参数化的：
+//   - 读者侧 List：true —— 待审帖不该出现在公开列表；
+//   - 我的帖子 ListByAuthor：false —— 作者要看得到自己没通过审核的帖；
+//   - 管理端 ListAll：false —— 管理员要能看到待审帖才能处理。
+//
+// 这样把「谁能看到待审帖」写成调用点的常量，而不是让调用方传一个
+// 可能传错的布尔参数——传错就是越权，且很难在 review 时发现。
+//
 // 游标用**行值比较** (published_at, id) < ($n, $m)：它与
 // ORDER BY published_at DESC, id DESC 是同一个全序，天然满足「严格排在
 // 游标之后」；写成 OR 展开也对，但行值比较让排序键与过滤条件同形状，
 // 改排序时不会只改一半。
-func (r *PostPGRepo) listPosts(ctx context.Context, after post.PageCursor, limit int, board string, authorID int64) ([]*post.Post, error) {
+func (r *PostPGRepo) listPosts(ctx context.Context, after post.PageCursor, limit int, board string, authorID int64, onlyPublished bool) ([]*post.Post, error) {
 	sql := `SELECT ` + postColumns + ` FROM posts
 	         WHERE deleted_at IS NULL
 	           AND ($1 = '' OR board = $1)
-	           AND ($2 <= 0 OR author_id = $2)`
-	args := []any{board, authorID}
+	           AND ($2 <= 0 OR author_id = $2)
+	           AND (NOT $3 OR status = 'published')`
+	args := []any{board, authorID, onlyPublished}
 
 	if !after.Zero() {
-		// $3/$4 是游标（两个值）。
+		// $4/$5 是游标（两个值）。
 		sql += `
-	           AND (published_at, id) < ($3, $4)`
+	           AND (published_at, id) < ($4, $5)`
 		args = append(args, after.PublishedAt, after.ID)
 	}
 	sql += `
@@ -809,7 +824,7 @@ func scanPost(s postRowScanner) (*post.Post, error) {
 	if err := s.Scan(&p.ID, &board, &p.Title, &p.Body, &p.Attachments, &detail,
 		&p.PublishedAt, &p.EditedAt, &p.DeletedAt, &p.AuthorID,
 		&p.ClickCount, &p.LikeCount, &p.FavoriteCount, &p.ReplyCount, &p.HotScore,
-		&p.CreatedAt, &p.UpdatedAt, &p.Anonymous); err != nil {
+		&p.CreatedAt, &p.UpdatedAt, &p.Anonymous, &p.Status, &p.ModerationReason); err != nil {
 		return nil, err
 	}
 	p.Board = post.Board(board)
@@ -829,3 +844,14 @@ func scanPost(s postRowScanner) (*post.Post, error) {
 
 // 编译期确认。
 var _ post.Repo = (*PostPGRepo)(nil)
+
+// statusOrDefault 把空状态补成 published。
+//
+// 为什么需要：Status 是后加字段，既有代码路径（测试、导入脚本）可能不设它。
+// 空串直接进库会撞 CHECK 约束，而「不设状态」的语义显然是「正常发布」。
+func statusOrDefault(s string) string {
+	if s == "" {
+		return post.StatusPublished
+	}
+	return s
+}

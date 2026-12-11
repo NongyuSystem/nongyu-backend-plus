@@ -117,6 +117,11 @@ func (r *PostMemoryRepo) List(_ context.Context, board post.Board, after post.Pa
 		if p.DeletedAt != nil {
 			continue
 		}
+		// 读者侧只看已发布：待审帖不该出现在公开列表。
+		// 与 PG 实现的 `status = 'published'` 同一口径。
+		if p.Status != "" && p.Status != post.StatusPublished {
+			continue
+		}
 		if board != "" && p.Board != board {
 			continue
 		}
@@ -244,6 +249,10 @@ func (r *PostMemoryRepo) ListHot(_ context.Context, board post.Board, after post
 	out := make([]*post.Post, 0, len(r.posts))
 	for _, p := range r.posts {
 		if p.DeletedAt != nil {
+			continue
+		}
+		// 热门榜也是读者侧：待审帖不该上榜。
+		if p.Status != "" && p.Status != post.StatusPublished {
 			continue
 		}
 		if board != "" && p.Board != board {

@@ -89,6 +89,15 @@ type publicView struct {
 	// Anonymous 告诉客户端这条帖子是匿名发布的，展示作者时应显示
 	// 「匿名用户」而不是昵称。作者本人与管理员仍可据此知道真相。
 	Anonymous bool `json:"anonymous"`
+	// Status 是帖子状态：published / pending / rejected。
+	//
+	// 客户端据此决定是否显示「审核中」标记。公开列表只会出现 published，
+	// 所以这个字段主要对「我的帖子」有意义——作者要能看出
+	// 自己哪条还没通过审核，而不是以为帖子丢了。
+	Status string `json:"status"`
+	// ModerationReason 是机器审核命中的说明（给作者看）。
+	// 只在作者自己的列表里有值，公开列表恒为空串（省略）。
+	ModerationReason string `json:"moderationReason,omitempty"`
 	// 反应状态：**只有登录用户**看到自己的；匿名读者恒 false。
 	// 这两个字段不进列表响应（列表不逐条查反应，成本高且用途低）。
 	LikedByMe     bool `json:"likedByMe"`
@@ -125,18 +134,34 @@ func toPublic(p *Post, viewerID int64) publicView {
 		Attachments: p.Attachments, PublishedAt: p.PublishedAt,
 		EditedAt: p.EditedAt,
 		// isMine 只在有会话时可能为真；匿名读者恒 false。
-		IsMine:        viewerID > 0 && p.AuthorID == viewerID,
-		Anonymous:     p.Anonymous,
-		ClickCount:    p.ClickCount,
-		LikeCount:     p.LikeCount,
-		FavoriteCount: p.FavoriteCount,
-		ReplyCount:    p.ReplyCount,
-		Detail:        p.Detail,
+		IsMine:    viewerID > 0 && p.AuthorID == viewerID,
+		Anonymous: p.Anonymous,
+		// 状态默认 published：历史数据与未设状态的路径都按已发布处理，
+		// 避免客户端收到空串后不知道该怎么显示。
+		Status:           statusOrPublished(p.Status),
+		ModerationReason: p.ModerationReason,
+		ClickCount:       p.ClickCount,
+		LikeCount:        p.LikeCount,
+		FavoriteCount:    p.FavoriteCount,
+		ReplyCount:       p.ReplyCount,
+		Detail:           p.Detail,
 	}
 }
 
 func toAdmin(p *Post) adminView {
 	return adminView{publicView: toPublic(p, 0), AuthorID: p.AuthorID}
+}
+
+// statusOrPublished 把空状态补成 published。
+//
+// 与 store.statusOrDefault 同一语义，但这里是**展示层**：
+// 客户端不该收到空串状态（它不知道怎么显示）。两处都做是因为
+// 数据可能来自不同路径（库、内存、测试构造）。
+func statusOrPublished(s string) string {
+	if s == "" {
+		return StatusPublished
+	}
+	return s
 }
 
 type listResponse struct {

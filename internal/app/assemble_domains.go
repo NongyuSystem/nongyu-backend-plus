@@ -556,6 +556,12 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	}
 
 	clickDedup := newClickDedup(infra.cache, clock)
+	// 敏感词库的仓储与缓存：配了 PG 才启用。
+	// 声明在这里是为了能在下面 adminGroup 建好之后挂端点。
+	var (
+		moderationWordsRepo post.ModerationWordRepo
+		moderationWordCache *post.ModeratorCache
+	)
 	postSvc := post.New(post.Options{
 		Repo:        repos.Posts,
 		Clock:       clock,
@@ -565,6 +571,32 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		DetailRules: detailRules,
 		ClickDedup:  clickDedup,
 	})
+
+	// 机器审核：从 moderation_words 表读词库，构建前缀树。
+	//
+	// 用 ModeratorCache 而不是每次现读：词库是万级量级，每次发帖都
+	// 拉全表 + 建树不可接受。缓存靠管理端显式失效（加词后立刻生效），
+	// 而不是 TTL——TTL 到期的重建时机不可控，可能正好在流量高峰。
+	//
+	// 没配库时不启用审核（fail-open）：本地开发不该因为缺词库就发不出帖。
+	if pgPool != nil {
+		wordRepo := store.NewModerationWordPGRepo(pgPool)
+		if wordRepo != nil {
+			modCache := post.NewModeratorCache(func() ([]string, error) {
+				return wordRepo.ListEnabled(context.Background())
+			})
+			modCache.SetErrorHandler(func(err error) {
+				// 加载失败只记日志：审核器故障不该让发帖失败（fail-open）。
+				logger.Warn("加载敏感词库失败，本次不审核（fail-open）", "err", err.Error())
+			})
+			postSvc.BindModerator(modCache)
+			logger.Info("帖子机器审核已启用（前缀树，词库按需加载）")
+			// 词库管理端点延迟到 adminGroup 建好之后再挂（见下方 admin 段），
+			// 这里只把两个对象存下来。
+			moderationWordsRepo = wordRepo
+			moderationWordCache = modCache
+		}
+	}
 	post.RegisterPublic(engine, postSvc, currentUserIDOf)
 	post.RegisterSession(engine, postSvc, currentUserIDOf)
 	// 评价专用查询：**需要会话**（与 /posts 公开读不同），
@@ -828,6 +860,10 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		)
 		announcement.RegisterAdmin(adminGroup, announcementSvc, announcementUserIDOf)
 		post.RegisterAdmin(adminGroup, postSvc)
+		// 敏感词库管理：增删改后立即让前缀树失效，新词马上生效。
+		if moderationWordsRepo != nil {
+			post.RegisterModerationWords(adminGroup, moderationWordsRepo, moderationWordCache, auditStore, logger)
+		}
 		activity.RegisterAdmin(adminGroup, activitySvc, currentUserIDOf)
 		// 消息管理端：跨用户查看 + 管理员发通知。与用户端 /messages* 分开挂，
 		// 因为用户端「只返回本人」是硬约束，管理端则要走独立的 AdminList 方法。

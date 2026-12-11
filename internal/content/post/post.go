@@ -150,6 +150,18 @@ type Post struct {
 	// 对外展示时用 DisplayAuthor() 判断，不要在 handler 里各自判 anonymous。
 	Anonymous bool
 
+	// Status 是帖子状态：published / pending / rejected。
+	//
+	// pending 是机器审核命中后的状态——作者可见、管理端可见，
+	// 但公开列表与信息流都不返回。rejected 仅管理端可见。
+	// 历史数据默认 published（见 migrations/0030 的说明：
+	// 默认值若为 pending，一次迁移会把全站帖子变成不可见）。
+	Status string
+
+	// ModerationReason 是机器审核命中的原因说明（给作者与管理员看）。
+	// 空串表示未命中或未审核。
+	ModerationReason string
+
 	ClickCount    int
 	LikeCount     int
 	FavoriteCount int
