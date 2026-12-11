@@ -26,15 +26,6 @@ func RegisterPublic(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 	}
 	r.GET("/posts", listHandler(svc, userIDOf))
 	r.GET("/posts/:id", getHandler(svc, userIDOf))
-	// 类型配置快照：哪些类型可发、每类要哪些字段、中文名叫什么。
-	//
-	// 挂在公开路由是刻意的：客户端启动时就要拿到它来渲染发帖入口，
-	// 而浏览列表本身也是公开的。它只含**配置**（类型名、字段规则），
-	// 不含任何用户数据。
-	//
-	// 路径用 /posts/type-rules 而不是 /post-types：与 posts 资源同前缀，
-	// 客户端一眼能看出这是「发帖相关的配置」。
-	r.GET("/posts/type-rules", typeRulesHandler(svc))
 }
 
 // RegisterSession 挂载需要会话的写路由。
@@ -47,6 +38,15 @@ func RegisterSession(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 	}
 	r.POST("/posts", createHandler(svc, userIDOf))
 	r.POST("/posts/attachments", uploadHandler(svc, userIDOf))
+	// 类型配置快照：哪些类型可发、每类要哪些字段、中文名叫什么。
+	//
+	// 挂会话路由（与其它 posts 端点一致），不挂公开路由：
+	// 它是发帖前才需要的配置，属于登录后的能力面，
+	// 和浏览列表那种「未登录也能看」的读接口不是一类。
+	//
+	// 放在 POST /posts 之后、其它 /posts/:id 之前：
+	// gin 里静态段优先于参数段匹配，所以不会与 /posts/:id 冲突。
+	r.GET("/posts/type-rules", typeRulesHandler(svc))
 	r.POST("/posts/:id/click", clickHandler(svc, userIDOf))
 	r.POST("/posts/:id/replies", replyHandler(svc, userIDOf))
 	r.POST("/posts/:id/like", reactHandler(svc, userIDOf, "like", true))
