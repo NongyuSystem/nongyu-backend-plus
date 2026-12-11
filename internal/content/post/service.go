@@ -233,6 +233,9 @@ type CreateInput struct {
 	Title       string
 	Body        string
 	Attachments []string
+	// Anonymous 为真时对外不展示作者（author_id 仍保留，供管理端追溯
+	// 与本人编辑/删除）。
+	Anonymous bool
 	// Detail 是该类型的结构化字段（形状由规则表决定）。
 	// 不需要结构化字段的类型传 nil / 空对象，两者等价。
 	Detail map[string]any
@@ -307,6 +310,7 @@ func (s *Service) Create(ctx context.Context, authorID int64, in CreateInput) (*
 	p := &Post{
 		Board: board, Title: in.Title, Body: in.Body,
 		Attachments: append([]string(nil), in.Attachments...), AuthorID: authorID,
+		Anonymous:   in.Anonymous,
 		Detail:      detail,
 		PublishedAt: now, CreatedAt: now, UpdatedAt: now,
 	}
@@ -321,6 +325,9 @@ func (s *Service) Create(ctx context.Context, authorID int64, in CreateInput) (*
 			AuthorID: p.AuthorID,
 			Title:    p.Title,
 			Body:     p.Body,
+			// 匿名标记要带进信息流：否则帖子在 /posts 里是匿名的，
+			// 到了 /feed 又把作者名显示出来——同一个内容两处口径不一致。
+			Anonymous: p.Anonymous,
 			// 不传姓名：展示名由装配层按 AuthorID 解析成 nickname，
 			// 且绝不用真实姓名（见 post.FeedEvent 的注释）。
 			PublishedAt: p.PublishedAt,

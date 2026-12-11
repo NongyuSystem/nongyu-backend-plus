@@ -63,9 +63,15 @@ type FeedEvent struct {
 	// **刻意不提供 AuthorName 字段**：展示名必须走 nickname，
 	// 而 nickname 的读取与「绝不用真名」的回退规则属于编排层职责。
 	// 如果这里留一个名字字段，很容易有人塞真实姓名进来。
-	AuthorID    int64
-	Title       string
-	Body        string
+	AuthorID int64
+	Title    string
+	Body     string
+	// Anonymous 表示该帖匿名发布：装配层解析展示名时应输出「匿名用户」，
+	// 不要按 AuthorID 去查 nickname。
+	//
+	// 必须带这个标记：否则帖子在 /posts 里是匿名的，到了 /feed
+	// 又把昵称显示出来，同一内容两处口径不一致。
+	Anonymous   bool
 	PublishedAt time.Time
 }
 

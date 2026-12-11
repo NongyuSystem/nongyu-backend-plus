@@ -30,6 +30,16 @@ import (
 type SourceType string
 
 const (
+	// AnonymousDisplayName 是匿名帖在信息流里的固定展示名。
+	//
+	// 用常量而不是各处手写字符串：它是**对外可见的固定文案**，
+	// 客户端可能按它做判断（比如不显示头像）。散在各处改一处漏一处
+	// 就会出现「有的匿名帖显示『匿名』有的显示『匿名用户』」。
+	//
+	// 与 privacy.go 的关系：那里规定展示名只能取 nickname 或「用户<id>」；
+	// 匿名是更进一步的用户意愿，连 nickname 也不给。
+	AnonymousDisplayName = "匿名用户"
+
 	// SourceSecondclassPost 二课平台帖子。外部源：由客户端回灌。
 	SourceSecondclassPost SourceType = "secondclass_post"
 	// SourceAnnouncement 学校通知。本库源：announcements 表双写。

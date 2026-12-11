@@ -86,6 +86,9 @@ type publicView struct {
 	PublishedAt   time.Time  `json:"publishedAt"`
 	EditedAt      *time.Time `json:"editedAt"`
 	IsMine        bool       `json:"isMine"`
+	// Anonymous 告诉客户端这条帖子是匿名发布的，展示作者时应显示
+	// 「匿名用户」而不是昵称。作者本人与管理员仍可据此知道真相。
+	Anonymous bool `json:"anonymous"`
 	// 反应状态：**只有登录用户**看到自己的；匿名读者恒 false。
 	// 这两个字段不进列表响应（列表不逐条查反应，成本高且用途低）。
 	LikedByMe     bool `json:"likedByMe"`
@@ -123,6 +126,7 @@ func toPublic(p *Post, viewerID int64) publicView {
 		EditedAt: p.EditedAt,
 		// isMine 只在有会话时可能为真；匿名读者恒 false。
 		IsMine:        viewerID > 0 && p.AuthorID == viewerID,
+		Anonymous:     p.Anonymous,
 		ClickCount:    p.ClickCount,
 		LikeCount:     p.LikeCount,
 		FavoriteCount: p.FavoriteCount,
@@ -300,6 +304,9 @@ type createRequest struct {
 	Title       string   `json:"title"`
 	Body        string   `json:"body"`
 	Attachments []string `json:"attachments"`
+	// Anonymous 为真时对外不展示作者。省略即 false（实名），
+	// 与历史行为一致——老客户端不传这个字段也不受影响。
+	Anonymous bool `json:"anonymous"`
 	// Detail 是该类型的结构化字段（形状由规则表决定，服务端校验并剔除多余键）。
 	Detail map[string]any `json:"detail"`
 }
@@ -318,7 +325,7 @@ func createHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 		}
 		p, err := svc.Create(c.Request.Context(), uid, CreateInput{
 			Board: in.Board, Title: in.Title, Body: in.Body,
-			Attachments: in.Attachments, Detail: in.Detail,
+			Attachments: in.Attachments, Anonymous: in.Anonymous, Detail: in.Detail,
 		})
 		if err != nil {
 			apperr.WriteGin(c, err)

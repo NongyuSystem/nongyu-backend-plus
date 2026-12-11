@@ -49,6 +49,30 @@ var _ post.FeedHook = feedPostAdapter{}
 
 // PostCreated 在帖子创建成功后把条目推进流。
 func (a feedPostAdapter) PostCreated(ctx context.Context, ev post.FeedEvent) {
+	// 匿名帖：**不去查昵称**，直接给固定展示名。
+	//
+	// 不是「查到之后替换」——那样昵称仍然在内存里走了一圈，
+	// 将来有人加个日志或调试字段就可能漏出去。干脆不查。
+	//
+	// 注意这与「隐私规则」是两件事：昵称本身就是用户自设的展示名，
+	// 不是真名；匿名是用户意愿（不想让人把多个帖子关联到同一个人），
+	// 比隐私规则更进一步。
+	if ev.Anonymous {
+		if err := a.svc.SyncPost(ctx, feed.PostEvent{
+			ID:          ev.ID,
+			Title:       ev.Title,
+			Body:        ev.Body,
+			AuthorName:  feed.AnonymousDisplayName,
+			PublishedAt: ev.PublishedAt,
+		}); err != nil {
+			if a.logger != nil {
+				a.logger.Warn("匿名帖子进内容流失败",
+					"err", err.Error(), "postID", ev.ID)
+			}
+		}
+		return
+	}
+
 	// 解析**昵称**（不是真名）。
 	// 解析失败不阻断进流：展示名是细节，丢名字远好过丢内容。
 	//

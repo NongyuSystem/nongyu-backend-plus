@@ -58,7 +58,7 @@ func NewPostPGRepo(pool *pgxpool.Pool, now func() time.Time) *PostPGRepo {
 const postColumns = `
 	id, board, title, body, attachments, detail, published_at, edited_at,
 	deleted_at, author_id, click_count, like_count, favorite_count, reply_count,
-	hot_score, created_at, updated_at`
+	hot_score, created_at, updated_at, anonymous`
 
 // Create 实现 post.Repo。ID / 时间戳由数据库回填后写回入参。
 func (r *PostPGRepo) Create(ctx context.Context, p *post.Post) error {
@@ -84,11 +84,11 @@ func (r *PostPGRepo) Create(ctx context.Context, p *post.Post) error {
 
 	err = r.pool.QueryRow(ctx, `
 		INSERT INTO posts (board, title, body, attachments, detail, author_id,
-		                   published_at, edited_at, click_count, like_count,
+		                   anonymous, published_at, edited_at, click_count, like_count,
 		                   favorite_count, reply_count, hot_score, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13,$14,$14)
+		VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15)
 		RETURNING id, published_at, hot_score, created_at, updated_at`,
-		string(p.Board), p.Title, p.Body, attachments, detail, p.AuthorID,
+		string(p.Board), p.Title, p.Body, attachments, detail, p.AuthorID, p.Anonymous,
 		publishedAt, p.EditedAt, p.ClickCount, p.LikeCount,
 		p.FavoriteCount, p.ReplyCount, p.HotScore, now,
 	).Scan(&p.ID, &p.PublishedAt, &p.HotScore, &p.CreatedAt, &p.UpdatedAt)
@@ -809,7 +809,7 @@ func scanPost(s postRowScanner) (*post.Post, error) {
 	if err := s.Scan(&p.ID, &board, &p.Title, &p.Body, &p.Attachments, &detail,
 		&p.PublishedAt, &p.EditedAt, &p.DeletedAt, &p.AuthorID,
 		&p.ClickCount, &p.LikeCount, &p.FavoriteCount, &p.ReplyCount, &p.HotScore,
-		&p.CreatedAt, &p.UpdatedAt); err != nil {
+		&p.CreatedAt, &p.UpdatedAt, &p.Anonymous); err != nil {
 		return nil, err
 	}
 	p.Board = post.Board(board)

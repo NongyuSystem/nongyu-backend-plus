@@ -140,6 +140,16 @@ type Post struct {
 	DeletedAt   *time.Time
 	AuthorID    int64
 
+	// Anonymous 表示匿名发布：对外不展示作者。
+	//
+	// 注意它**不抹掉 AuthorID**——匿名是「对外不展示」，不是「系统不知道」：
+	//   - 管理端处理举报时要能查到真实作者（与身份证/手机号同一处理边界）；
+	//   - 「我的帖子」要能列出自己发的匿名帖；
+	//   - 本人编辑/删除仍要校验作者身份。
+	//
+	// 对外展示时用 DisplayAuthor() 判断，不要在 handler 里各自判 anonymous。
+	Anonymous bool
+
 	ClickCount    int
 	LikeCount     int
 	FavoriteCount int
