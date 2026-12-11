@@ -390,7 +390,19 @@ func (s *Service) publicCacheMiss(ctx context.Context, resp cacheMissResponse, d
 		s.audit(ctx, "", "cache_miss_public", "cas_failed", string(dt))
 		return resp
 	}
-	resp.Cookies = []IssuedCookie{{Name: gatewayTicketCookieName, Value: acct.VPNTicket}}
+	// **刻意不下发 acct.VPNTicket**。
+	//
+	// VPNTicket 是取数账号的 `wengine_vpn_ticket`——相当于该管理员的
+	// WebVPN 长期身份凭据（不是一次性票据）。把它放进任意学生都能拿到的
+	// 响应里，等于把管理员在校方系统的身份发出去：拿到后可以长期、
+	// 脱离本系统冒充该账号访问所有经网关代理的校内系统。
+	//
+	// 那客户端怎么取数？公共类本来就是**服务端代取**：这里已经把会话建好了
+	// （runCASRedirects 成功），后续由服务端自己抓页面并写全局缓存，
+	// 客户端不需要、也不该拿着网关票去直连。session=ok 表示「服务端已就绪」。
+	//
+	// 曾经这里下发 acct.VPNTicket，属越权泄露，已修。
+	resp.Cookies = []IssuedCookie{}
 	resp.Session = "ok"
 	s.audit(ctx, "", "cache_miss_public", "ok", string(dt))
 	return resp

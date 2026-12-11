@@ -450,6 +450,10 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	// 注意：**活动与广告尚未实现**（字段结构待定），
 	// sourceSpecs 里标了 implemented=false，写入会被拒绝。
 	var feedSvc *feed.Service
+	// feedReviewSvc 供下方 admin 段挂 /admin/feed/review 使用。
+	// 单独留一个变量是因为 feedSvc 是在 if 块内赋值的，
+	// 而挂载点在 if 块外——直接引用会拿到块内的局部作用域。
+	var feedReviewSvc *feed.Service
 	if pgPool != nil {
 		feedRepo, ferr := feedstore.NewFeedPGRepo(context.Background(), pgPool, clock.Now)
 		if ferr != nil {
@@ -486,7 +490,12 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 
 			feed.Register(engine, feedSvc)
 			feed.RegisterAffinity(engine, feedSvc)
-			feed.RegisterReview(engine, feedSvc)
+			// feed.RegisterReview 刻意**不在这里挂**：
+			// 它的路径是 /admin/feed/review，属于管理端，必须挂在 adminGroup
+			// （ScopeAdmin + AdminOnly）下。见下方 admin 段。
+			//
+			// 这里只把 svc 存下来供那边使用。
+			feedReviewSvc = feedSvc
 			logger.Info("内容流已装配：GET /feed + GET /feed/:id + POST /feed/secondclass/activities + 画像 4 条 + 核对 2 条",
 				"store", "postgres", "search_index", feedRepo.TrgmReady(),
 				"ingest_ticket", secondclassSvc.IngestEnabled(),
@@ -860,6 +869,15 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		)
 		announcement.RegisterAdmin(adminGroup, announcementSvc, announcementUserIDOf)
 		post.RegisterAdmin(adminGroup, postSvc)
+		// 内容流的管理端核对：随机抽样 + 人工确认。
+		//
+		// 必须在 adminGroup 下——它的路径是 /admin/feed/review，
+		// 而 review.go 的注释明确写了「调用方必须挂在管理端鉴权下」。
+		// 曾经误挂到普通 engine 上，导致任意学生 App 会话能读待核对样本
+		// （含联系方式明文）并伪造「已核实」结论。
+		if feedReviewSvc != nil {
+			feed.RegisterReview(adminGroup, feedReviewSvc)
+		}
 		// 敏感词库管理：增删改后立即让前缀树失效，新词马上生效。
 		if moderationWordsRepo != nil {
 			post.RegisterModerationWords(adminGroup, moderationWordsRepo, moderationWordCache, auditStore, logger)

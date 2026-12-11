@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -42,6 +43,13 @@ type Service struct {
 	pushLoc *time.Location
 	// lastPushAt 记录每个用户上次推送时刻，用于 5 分钟节流。
 	// 放内存而不是库：节流是尽力而为的优化，重启后清空无副作用。
+	//
+	// **必须加锁**：这是进程级单例上的共享可变 map，而 PushNewTasks 在
+	// HTTP 请求路径上被并发调用（同一用户多设备、或多端同时 sync）。
+	// Go 的 map 并发读写在 runtime 层直接 throw（不是 panic），
+	// gin.Recovery() 拦不住，整个进程会立刻退出。
+	// 而且读写之间隔着 ListDevices + FCM 网络 I/O，竞态窗口被拉得很宽。
+	pushMu     sync.Mutex
 	lastPushAt map[int64]time.Time
 
 	// tickets 是取网关票的能力（P2）。为 nil 表示未接票库，
@@ -434,7 +442,10 @@ func (s *Service) PushNewTasks(ctx context.Context, userID int64, items []Item) 
 	now := s.now()
 
 	// 节流判定用第一条（同一批通知视为同类）。
-	last, had := s.lastPushAt[userID]
+	//
+	// 读 lastPushAt 必须在锁内：与下面写它的是同一个 map，
+	// 而本函数在 HTTP 请求路径上被并发调用。
+	last, had := s.lastPushAtLocked(userID)
 	var lastPtr *time.Time
 	if had {
 		v := last
@@ -462,7 +473,29 @@ func (s *Service) PushNewTasks(ctx context.Context, userID int64, items []Item) 
 
 	// 只有真的发出去了才更新时间戳，否则一次全失败会让后续 5 分钟都被节流。
 	if res.Sent > 0 {
-		s.lastPushAt[userID] = now
+		s.setLastPushAt(userID, now)
 	}
 	return res
+}
+
+// lastPushAtLocked 读某用户上次推送时刻。
+//
+// 名字里的 Locked 是提示：本方法内部自己加锁，调用方不要在外面持锁，
+// 否则容易和 setLastPushAt 形成「双重加锁顺序不一致」的死锁。
+func (s *Service) lastPushAtLocked(userID int64) (time.Time, bool) {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	t, ok := s.lastPushAt[userID]
+	return t, ok
+}
+
+// setLastPushAt 记录某用户本次推送时刻。
+func (s *Service) setLastPushAt(userID int64, at time.Time) {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	// map 可能尚未初始化（WithPush 未调用过），这里惰性建。
+	if s.lastPushAt == nil {
+		s.lastPushAt = make(map[int64]time.Time)
+	}
+	s.lastPushAt[userID] = at
 }

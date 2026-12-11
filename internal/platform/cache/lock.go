@@ -14,6 +14,7 @@ import (
 	"context"
 	crand "crypto/rand"
 	"encoding/hex"
+	"sync"
 	"time"
 )
 
@@ -67,16 +68,29 @@ func (l *IdempotentLock) Unlock(ctx context.Context, key string) error {
 }
 
 // tokens 记录本进程持有的令牌，供释放时比较（进程无状态约束下它是本地簿记，不参与判定）。
+//
+// **必须加锁**：这是包级可变 map，进程内所有 IdempotentLock 实例共享它。
+// Go 的 map 并发读写是 runtime throw（fatal error: concurrent map writes），
+// 不是 panic——上层 recover 拦不住，整个进程直接退出。
+//
+// 当前生产装配暂无调用点（只有测试用），但这是「下一个人接上就炸」的引信：
+// 加一把锁的成本可以忽略，不加就得指望将来每个调用方都记得串行化。
 var lockTokens = struct {
-	m map[string]string
+	mu sync.Mutex
+	m  map[string]string
 }{m: make(map[string]string)}
 
 func (l *IdempotentLock) rememberToken(key, token string) {
-	lockTokens.m[l.prefix+key] = token
+	full := l.prefix + key
+	lockTokens.mu.Lock()
+	defer lockTokens.mu.Unlock()
+	lockTokens.m[full] = token
 }
 
 func (l *IdempotentLock) takeToken(key string) string {
 	full := l.prefix + key
+	lockTokens.mu.Lock()
+	defer lockTokens.mu.Unlock()
 	tok := lockTokens.m[full]
 	delete(lockTokens.m, full)
 	return tok

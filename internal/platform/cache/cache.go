@@ -399,6 +399,16 @@ func (c *RedisCache) PendingBackfill() int {
 	return len(c.pending)
 }
 
+// FallbackSize 返回内存降级缓存里的条目数。
+//
+// 存在的理由是可观测性：这个数只涨不跌就说明回灌后没清理（曾经的真实缺陷）。
+// 生产上可以把它暴露成一个 gauge，比等到 OOM 才发现好得多。
+func (c *RedisCache) FallbackSize() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.fallback)
+}
+
 func (c *RedisCache) getFromFallback(key string) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -559,6 +569,16 @@ func (c *RedisCache) FlushOnce(ctx context.Context) (int, error) {
 		}
 		c.mu.Lock()
 		delete(c.pending, k)
+		// **必须同时删 fallback**。
+		//
+		// 只删 pending 会造成内存永久泄漏：回灌成功后 Redis 里有这份数据了，
+		// Get 走 Redis 命中，再也不会碰 fallback——于是上面那个
+		// `ttl <= 0` 的过期清理分支永远执行不到，这条 fallback 就永久
+		// 驻留进程内存（值可能是几十 KB 的列表 JSON）。
+		//
+		// 每次 Redis 抖动都会留一批，一天抖几次、跑一周就是 OOM。
+		// 这是最隐蔽的一类泄漏：只在抖动时发生，之后没有任何路径清理。
+		delete(c.fallback, k)
 		c.mu.Unlock()
 		flushed++
 	}

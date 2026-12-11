@@ -263,6 +263,20 @@ func (s *Service) CacheSubmit(ctx context.Context, userID string, dt DataType, b
 	if err := s.cacheReady(); err != nil {
 		return CacheSnapshot{}, err
 	}
+	// **公共类不接受客户端回传**。
+	//
+	// 8 个公共类型（notice/teachingNotice/competition/kaike/classroomInfo/
+	// teacherInfo/teacherCourse/classroomCourse）共用全局键 `public:<dt>`，
+	// 不带 userID。若不拦，任意学生提交一份形状合法的回传体就能覆盖
+	// **全校共享**的缓存，而且 FetchedAt 由服务端盖章、对所有人表现为新鲜。
+	//
+	// 这与失效路径的口径一致：CacheInvalidate 早就判了
+	// `IsPublicDataType(dt) → ErrPublicCacheAdminOnly`，写入侧漏了同一判断。
+	// 公共类数据只由服务端代取后写入（见 publicCacheMiss）。
+	if IsPublicDataType(dt) {
+		s.audit(ctx, userID, "cache_submit", "public_cache_admin_only", string(dt))
+		return CacheSnapshot{}, ErrPublicCacheAdminOnly
+	}
 	if len(body) > maxSubmitBytes {
 		return CacheSnapshot{}, &SchemaRejectedError{Reason: fmt.Errorf("回传体超过 %d 字节", maxSubmitBytes)}
 	}

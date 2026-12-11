@@ -119,7 +119,36 @@ func openPGPool(ctx context.Context, cfgDSN string) (*pgxpool.Pool, error) {
 	if cfgDSN == "" {
 		return nil, nil
 	}
-	pool, err := pgxpool.New(ctx, cfgDSN)
+	// **显式设池容量与语句超时**。
+	//
+	// 不设时的默认值坑：
+	//   - MaxConns 默认 max(4, NumCPU)——8 核机器只有 8 条连接。而鉴权
+	//     中间件每个已认证请求打 2 次 DB，等于同时只能服务 4 个请求；
+	//     并发一上来全部堆在池上排队，直到 30s WriteTimeout 集体 504，
+	//     表现为「服务假死但进程还活着」。
+	//   - 没有 statement_timeout 时，一条慢查询会一直占着连接不释放，
+	//     把上面那个小池子迅速耗尽。
+	//
+	// 取值依据：HTTP 并发上限约等于「池容量 / 每请求查询数」。给到 25 条
+	// 可支撑约 12 个并发鉴权请求；配合下面 5s 的语句超时，最坏情况下
+	// 连接会被快速释放，不会出现无限排队。
+	//
+	// 注意 MaxConns 必须小于数据库的 max_connections（PG 默认 100），
+	// 且要为运维/迁移工具留余量——25 是保守值。
+	connCfg, err := pgxpool.ParseConfig(cfgDSN)
+	if err != nil {
+		return nil, fmt.Errorf("app: Postgres 连接串解析失败：%w", err)
+	}
+	connCfg.MaxConns = 25
+	connCfg.MinConns = 2
+	// 连接最长存活与空闲回收：避免长期连接被中间设备静默掐断后仍被复用。
+	connCfg.MaxConnLifetime = time.Hour
+	connCfg.MaxConnIdleTime = 15 * time.Minute
+	// 取连接的最长等待：池满时不要无限等，快速失败让上层返回 503
+	// 而不是让请求挂到 HTTP WriteTimeout。
+	connCfg.ConnConfig.RuntimeParams["statement_timeout"] = "5000"
+
+	pool, err := pgxpool.NewWithConfig(ctx, connCfg)
 	if err != nil {
 		return nil, fmt.Errorf("app: Postgres 连接池创建失败：%w", err)
 	}

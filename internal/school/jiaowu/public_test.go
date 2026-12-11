@@ -116,23 +116,33 @@ func doPublicMiss(t *testing.T, engine *gin.Engine, dt string) map[string]any {
 	return out
 }
 
-// TestPublicCacheMissUsesFetchAccount 公共类用取数账号池的票，不用学生的。
+// TestPublicCacheMissUsesFetchAccount 公共类用取数账号池，不用学生的。
+//
+// **重要历史**：这里曾经断言「下发池账号的网关票」（cookie == "pubvpnticket"）。
+// 那等于把取数账号的 `wengine_vpn_ticket`——该管理员的 WebVPN 长期身份凭据
+// ——发到任意学生的响应里，拿到即可脱离本系统冒充管理员。已修复为不下发。
+//
+// 现在验证的是「服务端用池账号把会话建好了」这个事实（session=ok + 出站发生过），
+// 而不是「把票给了客户端」。
 func TestPublicCacheMissUsesFetchAccount(t *testing.T) {
-	engine, _, _, _ := newPublicTestServer(t, true)
+	engine, _, _, doer := newPublicTestServer(t, true)
 	body := doPublicMiss(t, engine, "notice")
 	if body["code"] != "cache_miss" {
 		t.Fatalf("应仍是 cache_miss，实际 %v", body["code"])
 	}
+
+	// 关键断言：**不得下发任何 cookie**（尤其不得是池账号的网关票）。
 	cookies, _ := body["cookies"].([]any)
-	if len(cookies) != 1 {
-		t.Fatalf("应下发池账号的网关票，实际 %v", body["cookies"])
+	if len(cookies) != 0 {
+		t.Fatalf("公共类不得下发凭据（会泄露池账号的网关票），实际 %v", body["cookies"])
 	}
-	c, _ := cookies[0].(map[string]any)
-	if c["name"] != gatewayTicketCookieName || c["value"] != "pubvpnticket" {
-		t.Fatalf("cookie 应为池账号的票，实际 %v", c)
-	}
+
+	// 会话确实建起来了：session=ok 且真的出站过。
 	if body["session"] != "ok" {
-		t.Fatalf("session 应为 ok，实际 %v", body["session"])
+		t.Fatalf("session 应为 ok（服务端已建好会话），实际 %v", body["session"])
+	}
+	if len(doer.requests) == 0 {
+		t.Fatal("服务端应代为出站取数，实际没有任何请求")
 	}
 }
 

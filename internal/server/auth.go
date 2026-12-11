@@ -118,7 +118,19 @@ type RateLimiter struct {
 	limit  int
 	window time.Duration
 	hits   map[string][]time.Time
+	// calls 是累计调用次数，用于分摊全表清扫的开销。
+	//
+	// 用计数器而不是时间间隔：按次数驱动的清扫不依赖时钟精度，
+	// 也天然与流量成正比——流量大时清扫更频繁，恰好是需要的。
+	calls uint64
 }
+
+// rateLimitSweepEvery 是「每多少次调用做一次全局清扫」。
+//
+// 512 是折中：太小则清扫本身成了热点（每次都要遍历 map），
+// 太大则扫描器留下的垃圾 key 会积累。按 60/min 的默认限额，
+// 512 次调用大约对应几十个活跃客户端的一分钟的流量。
+const rateLimitSweepEvery = 512
 
 // SetLimit 热改限流阈值。
 //
@@ -153,13 +165,35 @@ func NewRateLimiter(clock platform.Clock, limit int, window time.Duration) *Rate
 }
 
 // Allow 判断该用户本次请求是否放行，并记录一次命中。
+//
+// ## 为什么要顺手清扫 map 的 key
+//
+// 未认证请求按客户端 IP 计数（见 RateLimitMiddleware）。`hits` 的 key 一旦
+// 出现就**永不删除**的话，任何扫描器扫一遍、或 IPv6 客户端换个前缀，
+// 都会永久留下一个 map 条目 + 一个 []time.Time。这是无上限增长，
+// 最终 OOM——而这条路径完全对外可达（/identity/login 等免认证路径）。
+//
+// 做法：每清扫若干个 key 就顺带删掉整条已过期的记录。不必每次都全表扫，
+// 分摊到各次调用的成本可以忽略。
 func (l *RateLimiter) Allow(userID string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.clock.Now()
 	cutoff := now.Add(-l.window)
-	kept := l.hits[userID][:0]
-	for _, t := range l.hits[userID] {
+
+	// 每 N 次调用做一次全局清扫，把「曾经出现但已无有效命中」的 key 删掉。
+	l.calls++
+	if l.calls%rateLimitSweepEvery == 0 {
+		for k, ts := range l.hits {
+			if len(ts) == 0 || !ts[len(ts)-1].After(cutoff) {
+				delete(l.hits, k)
+			}
+		}
+	}
+
+	prev := l.hits[userID]
+	kept := prev[:0]
+	for _, t := range prev {
 		if t.After(cutoff) {
 			kept = append(kept, t)
 		}
@@ -168,6 +202,7 @@ func (l *RateLimiter) Allow(userID string) bool {
 		l.hits[userID] = kept
 		return false
 	}
+	// 超限时不新增 key：被拒的请求不该让 map 继续长。
 	l.hits[userID] = append(kept, now)
 	return true
 }
