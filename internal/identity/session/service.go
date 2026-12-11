@@ -82,10 +82,19 @@ func (s *Service) Issue(ctx context.Context, userID int64, scope platform.Sessio
 	}
 
 	if scope == platform.ScopeAdmin {
-		// 管理台保持严格单会话：签发前先吊销该用户所有旧 admin 会话。
+		// 管理台保持严格单会话：先记下待吊销 ID，PG 吊销后同步给 Redis 打墓碑。
+		var oldIDs []string
+		if s.cache != nil {
+			if active, lerr := s.sessions.ListSessions(ctx, userID, scope, s.clock.Now()); lerr == nil {
+				for _, old := range active {
+					oldIDs = append(oldIDs, old.ID)
+				}
+			}
+		}
 		if _, err := s.sessions.RevokeByUserScope(ctx, userID, scope); err != nil {
 			return Issued{}, identity.WrapError(identity.CodeInternal, "吊销旧会话失败", err)
 		}
+		s.markCacheRevoked(ctx, oldIDs...)
 	} else {
 		// App 侧支持多设备：同 deviceID 先顶替，剩余超出 MaxAppSessions-1 时踢最老的。
 		active, err := s.sessions.ListSessions(ctx, userID, scope, s.clock.Now())
@@ -98,9 +107,7 @@ func (s *Service) Issue(ctx context.Context, userID int64, scope platform.Sessio
 				if err := s.sessions.Revoke(ctx, old.ID); err != nil {
 					return Issued{}, identity.WrapError(identity.CodeInternal, "吊销同设备旧会话失败", err)
 				}
-				if s.cache != nil {
-					_ = s.cache.Delete(ctx, old.ID)
-				}
+				s.markCacheRevoked(ctx, old.ID)
 				continue
 			}
 			kept = append(kept, old)
@@ -112,9 +119,7 @@ func (s *Service) Issue(ctx context.Context, userID int64, scope platform.Sessio
 			if err := s.sessions.Revoke(ctx, oldest.ID); err != nil {
 				return Issued{}, identity.WrapError(identity.CodeInternal, "淘汰超限旧会话失败", err)
 			}
-			if s.cache != nil {
-				_ = s.cache.Delete(ctx, oldest.ID)
-			}
+			s.markCacheRevoked(ctx, oldest.ID)
 		}
 	}
 
@@ -234,13 +239,34 @@ func (s *Service) Revoke(ctx context.Context, sessionID string) error {
 
 // RevokeAll 吊销某用户在某 scope 下的全部会话（管理台踢人、改密后清场）。
 func (s *Service) RevokeAll(ctx context.Context, userID int64, scope platform.SessionScope) (int, error) {
+	var oldIDs []string
+	if s.cache != nil {
+		if active, lerr := s.sessions.ListSessions(ctx, userID, scope, s.clock.Now()); lerr == nil {
+			for _, row := range active {
+				oldIDs = append(oldIDs, row.ID)
+			}
+		}
+	}
 	n, err := s.sessions.RevokeByUserScope(ctx, userID, scope)
 	if err != nil {
 		return 0, identity.WrapError(identity.CodeInternal, "吊销会话失败", err)
 	}
-	// 缓存层不逐条打吊销标记：App 是单设备语义，换设备时旧会话本来就会被顶替，
-	// 这里多打一遍只是让 Redis 多一次写，而权威库已经把它标成吊销态了。
+	s.markCacheRevoked(ctx, oldIDs...)
 	return n, nil
+}
+
+// markCacheRevoked 把已吊销的会话同步在 Redis 副本里打上 RevokedAt 墓碑。
+// 缓存失败不影响业务结果（PG 权威库已吊销）。
+func (s *Service) markCacheRevoked(ctx context.Context, ids ...string) {
+	if s.cache == nil || len(ids) == 0 {
+		return
+	}
+	now := s.clock.Now()
+	for _, id := range ids {
+		if id != "" {
+			_ = s.cache.MarkRevoked(ctx, id, now)
+		}
+	}
 }
 
 // Device 是「登录设备」列表里的一条。
@@ -305,10 +331,21 @@ func (s *Service) KickOther(ctx context.Context, userID int64, scope platform.Se
 	if currentSessionID == "" {
 		return 0, identity.NewError(identity.CodeUnauthorized, "缺少当前会话")
 	}
+	var otherIDs []string
+	if s.cache != nil {
+		if active, lerr := s.sessions.ListSessions(ctx, userID, scope, s.clock.Now()); lerr == nil {
+			for _, row := range active {
+				if row.ID != currentSessionID {
+					otherIDs = append(otherIDs, row.ID)
+				}
+			}
+		}
+	}
 	n, err := s.sessions.RevokeOthers(ctx, userID, scope, currentSessionID)
 	if err != nil {
 		return 0, identity.WrapError(identity.CodeInternal, "踢下线失败", err)
 	}
+	s.markCacheRevoked(ctx, otherIDs...)
 	return n, nil
 }
 
@@ -327,6 +364,9 @@ func (s *Service) KickSession(ctx context.Context, userID int64, scope platform.
 	n, err := s.sessions.RevokeOne(ctx, userID, scope, sessionID)
 	if err != nil {
 		return 0, identity.WrapError(identity.CodeInternal, "踢下线失败", err)
+	}
+	if n > 0 {
+		s.markCacheRevoked(ctx, sessionID)
 	}
 	return n, nil
 }

@@ -145,10 +145,14 @@ func (c *RedisSessionCache) MarkRevoked(ctx context.Context, id string, at time.
 	if err != nil {
 		return err
 	}
-	// 保留原 TTL（不延长会话寿命）。
+	// 保留原 TTL 但封顶 24 小时：足够覆盖主从延迟与短期防穿透，
+	// 避免已吊销会话的墓碑在 Redis 里继续占满 30 天。
+	const maxRevokedTTL = 24 * time.Hour
 	ttl, terr := c.client.TTL(ctx, c.key(id)).Result()
 	if terr != nil || ttl <= 0 {
 		ttl = 10 * time.Minute
+	} else if ttl > maxRevokedTTL {
+		ttl = maxRevokedTTL
 	}
 	return c.client.Set(ctx, c.key(id), b, ttl).Err()
 }
