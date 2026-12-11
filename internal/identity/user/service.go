@@ -94,6 +94,17 @@ type Extras struct {
 	Nickname  string
 	QQ        string
 	AvatarURL string
+	// 农屿画像扩展（2026-12-11）。
+	//
+	// 这三项用指针，与上面三个字符串字段不同：
+	//   - Nickname/AvatarURL 的语义是「空值即回退到默认值」（有 ResolveNickname 兜底）；
+	//   - 封面/称号/标签没有「默认值」可回退，空就是用户**主动清空**。
+	//
+	// 若也用字符串，就无法区分「请求里没提这个字段」与「请求要求清空」——
+	// 前者应保持原值，后者应写空。这是 PATCH 语义的基本要求。
+	CoverURL   *string
+	Badge      *string
+	PublicTags *[]string
 }
 
 // Ensure 按学号取得用户；不存在则创建（无感注册的落点）。
@@ -223,6 +234,22 @@ func (s *Service) UpdateExtras(ctx context.Context, userID int64, ex Extras) (pl
 	} else {
 		existing.AvatarURL = ResolveAvatarURL(userID, existing.AvatarURL)
 	}
+
+	// 农屿扩展三项：nil = 不改，非 nil = 用给的值（含空值 = 主动清空）。
+	//
+	// 与上面 Nickname/AvatarURL 的处理**刻意不同**：那两项空值要回退到
+	// 默认值（否则用户清空昵称会得到一个空字符串），而封面/称号/标签
+	// 空就是空，没有默认值可退。
+	if ex.CoverURL != nil {
+		existing.CoverURL = strings.TrimSpace(*ex.CoverURL)
+	}
+	if ex.Badge != nil {
+		existing.Badge = strings.TrimSpace(*ex.Badge)
+	}
+	if ex.PublicTags != nil {
+		existing.PublicTags = *ex.PublicTags
+	}
+
 	if err := s.profiles.Upsert(ctx, existing); err != nil {
 		return platform.Profile{}, identity.WrapError(identity.CodeInternal, "写入画像失败", err)
 	}

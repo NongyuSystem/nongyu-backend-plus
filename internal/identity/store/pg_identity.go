@@ -242,12 +242,14 @@ func (s *PGIdentityStore) Upsert(ctx context.Context, p model.Profile) error {
 			 qq, avatar_url, exam_no, gender, study_duration, education_level, new_major,
 			 new_class_name, enrollment_status, enrollment_date, nation, political_status,
 			 home_address, train_station, personal_phone, home_phone, specialty,
-			 nickname, email, birthday, avatar_source_url, updated_at)
+			 nickname, email, birthday, avatar_source_url,
+			 cover_url, badge, public_tags, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,
 		        $9,$10,$11,$12,$13,$14,$15,
 		        $16,$17,$18,$19,$20,
 		        $21,$22,$23,$24,$25,
-		        $26,$27,$28,$29, now())
+		        $26,$27,$28,$29,
+		        $30,$31,$32, now())
 		ON CONFLICT (user_id) DO UPDATE SET
 			name = EXCLUDED.name,
 			id_card_sealed = EXCLUDED.id_card_sealed,
@@ -277,13 +279,17 @@ func (s *PGIdentityStore) Upsert(ctx context.Context, p model.Profile) error {
 			email = EXCLUDED.email,
 			birthday = EXCLUDED.birthday,
 			avatar_source_url = EXCLUDED.avatar_source_url,
+			cover_url = EXCLUDED.cover_url,
+			badge = EXCLUDED.badge,
+			public_tags = EXCLUDED.public_tags,
 			updated_at = now()`,
 		p.UserID, p.Name, p.IDCardSealed, p.IDCardSuffix4,
 		p.College, p.Major, p.ClassName, p.Grade,
 		p.QQ, p.AvatarURL, p.ExamNo, p.Gender, p.StudyDuration, p.EducationLevel, p.NewMajor,
 		p.NewClassName, p.EnrollmentStatus, p.EnrollmentDate, p.Nation, p.PoliticalStatus,
 		p.HomeAddress, p.TrainStation, p.PersonalPhone, p.HomePhone, p.Specialty,
-		p.Nickname, p.Email, p.Birthday, p.AvatarSourceURL)
+		p.Nickname, p.Email, p.Birthday, p.AvatarSourceURL,
+		p.CoverURL, p.Badge, nonNilTags(p.PublicTags))
 	return err
 }
 
@@ -295,14 +301,16 @@ func (s *PGIdentityStore) ByUserID(ctx context.Context, userID int64) (model.Pro
 		       qq, avatar_url, exam_no, gender, study_duration, education_level, new_major,
 		       new_class_name, enrollment_status, enrollment_date, nation, political_status,
 		       home_address, train_station, personal_phone, home_phone, specialty,
-		       nickname, email, birthday, avatar_source_url, updated_at
+		       nickname, email, birthday, avatar_source_url,
+		       cover_url, badge, public_tags, updated_at
 		  FROM user_profiles WHERE user_id = $1`, userID,
 	).Scan(&p.UserID, &p.Name, &p.IDCardSealed, &p.IDCardSuffix4,
 		&p.College, &p.Major, &p.ClassName, &p.Grade,
 		&p.QQ, &p.AvatarURL, &p.ExamNo, &p.Gender, &p.StudyDuration, &p.EducationLevel, &p.NewMajor,
 		&p.NewClassName, &p.EnrollmentStatus, &p.EnrollmentDate, &p.Nation, &p.PoliticalStatus,
 		&p.HomeAddress, &p.TrainStation, &p.PersonalPhone, &p.HomePhone, &p.Specialty,
-		&p.Nickname, &p.Email, &p.Birthday, &p.AvatarSourceURL, &p.UpdatedAt)
+		&p.Nickname, &p.Email, &p.Birthday, &p.AvatarSourceURL,
+		&p.CoverURL, &p.Badge, &p.PublicTags, &p.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Profile{}, model.ErrNotFound
 	}
@@ -485,6 +493,18 @@ func (s *PGIdentityStore) RevokeOthers(ctx context.Context, userID int64, scope 
 		return 0, err
 	}
 	return int(tag.RowsAffected()), nil
+}
+
+// nonNilTags 保证写库时拿到的是空切片而不是 nil。
+//
+// 为什么需要：nil 的 []string 会被 pgx 编码成 SQL NULL，而
+// user_profiles.public_tags 是 NOT NULL DEFAULT '{}'——直接写 nil
+// 会撞约束报错。空切片则编码成 '{}'，语义也正确（「没有标签」）。
+func nonNilTags(tags []string) []string {
+	if tags == nil {
+		return []string{}
+	}
+	return tags
 }
 
 // RevokeOne 实现 model.SessionStore：按 (userID, scope, sessionID) 吊销一条。
