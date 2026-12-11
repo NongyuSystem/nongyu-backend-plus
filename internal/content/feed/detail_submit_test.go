@@ -12,6 +12,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"nongyu-backend-plus/internal/platform/biztime"
 )
 
 // seedListActivity 造一条「列表已灌入」的活动（无正文、无报名截止）。
@@ -121,8 +123,13 @@ func TestDetailFillsSignupEndAndLayer(t *testing.T) {
 		t.Fatalf("列表阶段应落 LayerNormal，实际 %v", l)
 	}
 
-	// 补一个「10 分钟后截止」的报名时间
-	deadline := now.Add(10 * time.Minute).Format("2006-01-02 15:04:05")
+	// 补一个「10 分钟后截止」的报名时间。
+	//
+	// **必须按业务时区格式化**：ParseActTime 把不带时区的时间串
+	// 按东八区解析（上游就是这么给的）。若这里用 now 的本地时区格式化，
+	// 在 UTC 的 CI 环境下会差 8 小时，deadline 变成「8 小时前」，
+	// 于是落 LayerExpired 而不是 LayerHot。
+	deadline := now.Add(10 * time.Minute).In(biztime.Zone).Format("2006-01-02 15:04:05")
 	if err := svc.SubmitActivityDetail(ctx, ActivityDetailInput{
 		UpstreamID:    "100381522",
 		Description:   "正文",
@@ -212,7 +219,7 @@ func TestDetailKeepsSignupEndWhenNotProvided(t *testing.T) {
 	seedListActivity(t, svc, ctx, 100381522)
 
 	now := svc.Now()
-	deadline := now.Add(30 * time.Minute).Format("2006-01-02 15:04:05")
+	deadline := now.Add(30 * time.Minute).In(biztime.Zone).Format("2006-01-02 15:04:05")
 
 	// 第一次补全带上报名截止
 	if err := svc.SubmitActivityDetail(ctx, ActivityDetailInput{

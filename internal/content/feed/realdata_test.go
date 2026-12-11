@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"nongyu-backend-plus/internal/platform/biztime"
 )
 
 // realActPage 是真实响应的**原始 JSON**（节选自 2026-12-10 实抓，
@@ -120,8 +122,13 @@ func TestRealActPageShape(t *testing.T) {
 
 // TestRealDataEndToEnd 用真实数据跑完整链路：构造 → 落库 → 查询 → 分层。
 func TestRealDataEndToEnd(t *testing.T) {
-	// 固定"现在"为 2018-04-19 23:20（第一条报名截止前 10 分钟）
-	now := time.Date(2018, 4, 19, 23, 20, 0, 0, time.Local)
+	// 固定"现在"为 2018-04-19 23:20（第一条报名截止前 10 分钟）。
+	//
+	// **必须用业务时区**：这个时刻要与 ParseActTime 解析出的
+	// signupEndTime（不带时区的时间串，按东八区解释）比较。
+	// 用 time.Local 的话，在 UTC 的 CI 环境下会差 8 小时，
+	// 「10 分钟后截止」变成「8 小时前已截止」，分层判断全错。
+	now := time.Date(2018, 4, 19, 23, 20, 0, 0, biztime.Zone)
 
 	repo := NewMemoryRepo().WithClock(func() time.Time { return now })
 	svc := New(repo).WithClock(func() time.Time { return now })
