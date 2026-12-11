@@ -332,6 +332,18 @@ func (r *PostMemoryRepo) MarkDeleted(_ context.Context, id int64, at time.Time) 
 	return nil
 }
 
+// SetStatus 实现 post.Repo：修改审核状态。
+func (r *PostMemoryRepo) SetStatus(_ context.Context, id int64, status string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.posts[id]
+	if !ok || p.DeletedAt != nil {
+		return apperr.Errorf(apperr.CodeNotFound, "帖子不存在或已删除")
+	}
+	p.Status = status
+	return nil
+}
+
 // CreateReply 实现 post.Repo。
 func (r *PostMemoryRepo) CreateReply(_ context.Context, rp *post.Reply) error {
 	r.mu.Lock()

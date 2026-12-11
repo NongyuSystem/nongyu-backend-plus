@@ -485,6 +485,25 @@ func (r *PostPGRepo) MarkDeleted(ctx context.Context, id int64, at time.Time) er
 	return err
 }
 
+// SetStatus 实现 post.Repo：修改审核状态。
+//
+// 只改 status 与 updated_at，不动 published_at——放行一条待审帖时，
+// 它的「发布时间」应该是作者当初发的那一刻，不是管理员点通过的时刻。
+// 改 published_at 会让帖子在列表里突然跳到最前面，那是错的行为。
+func (r *PostPGRepo) SetStatus(ctx context.Context, id int64, status string) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE posts SET status = $2, updated_at = now()
+		 WHERE id = $1 AND deleted_at IS NULL`, id, status)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		// 不存在或已软删：两种情况对管理端都是「这条不能操作了」。
+		return apperr.Errorf(apperr.CodeNotFound, "帖子不存在或已删除")
+	}
+	return nil
+}
+
 // CreateReply 实现 post.Repo（同事务递增 posts.reply_count 并重算 hot_score）。
 func (r *PostPGRepo) CreateReply(ctx context.Context, rp *post.Reply) error {
 	now := r.nowFn()

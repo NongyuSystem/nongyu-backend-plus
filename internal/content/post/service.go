@@ -444,6 +444,82 @@ func (s *Service) Update(ctx context.Context, actorID, id int64, in UpdateInput)
 	return p, nil
 }
 
+// Moderate 是管理端的审核操作：放行或拒绝一条待审帖。
+//
+// approve=true  → status=published，并**补进信息流**
+// approve=false → status=rejected，仅管理端可见
+//
+// ## 为什么放行要补进信息流
+//
+// 待审帖在 Create 时因为不是 published 而跳过了进流（否则审核形同虚设）。
+// 放行后若不补，帖子会出现在 /posts 却永远不在 /feed——用户会在两个页面
+// 看到不一致的内容，且很难解释。
+//
+// ## 为什么拒绝不删帖
+//
+// 机器误判是必然的。拒绝只是「不给公开看」，作者仍能在「我的帖子」
+// 看到自己写了什么，也留了申诉依据。真要删由 Delete 负责。
+//
+// ## 幂等性
+//
+// 重复放行同一条是幂等的（状态已经是 published 就直接返回成功）：
+// 管理员连点两次不该报错。靠「状态是否真的变了」来避免重复进流。
+func (s *Service) Moderate(ctx context.Context, id int64, approve bool) (*Post, error) {
+	if id <= 0 {
+		return nil, apperr.Errorf(apperr.CodeValidationFailed, "帖子 id 非法")
+	}
+	p, err := s.repo.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if p.Deleted() {
+		return nil, apperr.Errorf(apperr.CodeNotFound, "帖子已删除，无法审核")
+	}
+
+	target := StatusPublished
+	if !approve {
+		target = StatusRejected
+	}
+
+	// 状态没变：幂等返回，且不重复进流。
+	if p.Status == target {
+		return p, nil
+	}
+
+	// 空状态按 published 处理（历史数据没写状态）。
+	wasPublished := p.Status == StatusPublished || p.Status == ""
+
+	if err := s.repo.SetStatus(ctx, id, target); err != nil {
+		return nil, err
+	}
+	p.Status = target
+
+	// 板级列表缓存要失效，否则管理员放行后公开列表仍是旧的。
+	s.invalidateBoard(p.Board)
+
+	switch {
+	case target == StatusPublished && !wasPublished:
+		// 待审 → 放行：补进信息流。
+		s.fireFeed(func(h FeedHook) {
+			h.PostCreated(ctx, FeedEvent{
+				ID:          p.ID,
+				AuthorID:    p.AuthorID,
+				Title:       p.Title,
+				Body:        p.Body,
+				Anonymous:   p.Anonymous,
+				PublishedAt: p.PublishedAt,
+			})
+		})
+	case target != StatusPublished && wasPublished:
+		// 已发布 → 拒绝/撤回：从信息流下架。
+		s.fireFeed(func(h FeedHook) {
+			h.PostDeleted(ctx, p.ID)
+		})
+	}
+
+	return p, nil
+}
+
 // Delete 软删一条帖子（仅作者）并异步清理附件对象。
 func (s *Service) Delete(ctx context.Context, actorID, id int64) error {
 	if actorID <= 0 {

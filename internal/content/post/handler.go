@@ -69,6 +69,12 @@ func RegisterAdmin(r gin.IRouter, svc *Service) {
 	r.GET("/admin/posts/:id", adminGetHandler(svc))
 	r.PATCH("/admin/posts/:id", adminUpdateHandler(svc))
 	r.DELETE("/admin/posts/:id", adminDeleteHandler(svc))
+	// 审核放行/拒绝：把机器判定为待审的帖子转成 published 或 rejected。
+	//
+	// 用 POST + 动词子路径而不是 PATCH 状态字段：审核是**动作**不是编辑，
+	// 路径里写清 approve 让审计日志与权限边界都更直观。
+	r.POST("/admin/posts/:id/approve", adminModerateHandler(svc, true))
+	r.POST("/admin/posts/:id/reject", adminModerateHandler(svc, false))
 }
 
 // ---------- 响应体（camelCase）----------
@@ -676,6 +682,26 @@ func adminDeleteHandler(svc *Service) gin.HandlerFunc {
 }
 
 // ---------- 工具 ----------
+
+// adminModerateHandler 审核放行（approve=true）或拒绝（approve=false）。
+//
+// 返回审核后的完整 adminView：管理端放行后通常要立刻看结果确认，
+// 少一次往返。adminView 带真实作者，符合「管理端可见」的边界。
+func adminModerateHandler(svc *Service, approve bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, err := parseID(c.Param("id"))
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		p, err := svc.Moderate(c.Request.Context(), id, approve)
+		if err != nil {
+			apperr.WriteGin(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, toAdmin(p))
+	}
+}
 
 func parseID(raw string) (int64, error) {
 	id, err := strconv.ParseInt(raw, 10, 64)

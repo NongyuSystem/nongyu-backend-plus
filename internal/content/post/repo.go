@@ -51,6 +51,15 @@ type Repo interface {
 	// MarkDeleted 软删帖子（幂等）。
 	MarkDeleted(ctx context.Context, id int64, at time.Time) error
 
+	// SetStatus 修改帖子状态（审核放行/拒绝用）。
+	//
+	// 单独一个方法而不是复用 Update：Update 覆盖的是标题/正文/附件，
+	// 状态是**审核语义**，与内容编辑是两件事。混在一起会让
+	// 「编辑帖子时不小心把状态重置」这类 bug 有机可乘。
+	//
+	// 不存在或已软删返回 apperr.CodeNotFound。
+	SetStatus(ctx context.Context, id int64, status string) error
+
 	// ListByDetail 按 detail 里的字段精确匹配（供「查某老师的评价」这类专用接口）。
 	//
 	//   - board 非空时限定类型（评价查询会传 teacher_review / course_review）；
