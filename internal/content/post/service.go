@@ -402,6 +402,10 @@ func (s *Service) Update(ctx context.Context, actorID, id int64, in UpdateInput)
 	if !WithinEditWindow(p.PublishedAt, now) {
 		return nil, apperr.Errorf(apperr.CodeLocked, "超过 %d 小时编辑窗口", int(EditWindow.Hours()))
 	}
+
+	// 记录改前的标题/正文，用于判断是否真的改了内容（见下方审核）。
+	oldTitle, oldBody, oldStatus := p.Title, p.Body, p.Status
+
 	if in.Title != nil {
 		if err := ValidateText("标题", *in.Title, MaxTitleLen); err != nil {
 			return nil, err
@@ -433,14 +437,58 @@ func (s *Service) Update(ctx context.Context, actorID, id int64, in UpdateInput)
 		}
 		p.Detail = detail
 	}
+
+	// **内容真的变了就重跑机器审核**。
+	//
+	// 不重跑的话审核形同虚设：先发一句干净话拿到 published，
+	// 24h 编辑窗口内改成任意违规内容，全程没有机器/人工复核，
+	// 而且改动直接对全站可见。
+	//
+	// 反过来也要处理：待审帖被作者改成干净内容后，应当自动或至少
+	// 保持待审（不能因为「改了一次」就自己放行）——所以这里只做
+	// 「命中则降级」，**不做自动放行**。放行仍然只能由管理员 Moderate。
+	//
+	// 只改附件/Detail 不重跑：那些不参与审核（见 moderation.go 的说明）。
+	contentChanged := p.Title != oldTitle || p.Body != oldBody
+	if contentChanged {
+		verdict := moderateOrPublish(s.moderator, p.Title, p.Body)
+		if verdict.Status != StatusPublished {
+			// 命中：无论是已发布还是待审，都降为待审。
+			p.Status = StatusPending
+			p.ModerationReason = verdict.Reason
+		}
+		// 未命中时**不**改写 status：
+		//   - 原本已发布 → 保持已发布；
+		//   - 原本待审   → 保持待审（可能因别的词命中过，等人工看）。
+		// 这样避免「改个错别字就把待审帖自动放行」。
+	}
+
 	t := now
 	p.EditedAt = &t
 	p.UpdatedAt = now
 	if err := s.repo.Update(ctx, p); err != nil {
 		return nil, err
 	}
+	// 状态变了必须显式落库：Update 只覆盖标题/正文/附件等可写字段，
+	// 不写 status（那样会让「编辑」意外重置审核状态）。
+	if p.Status != oldStatus {
+		if err := s.repo.SetStatus(ctx, id, p.Status); err != nil {
+			return nil, err
+		}
+	}
+
 	s.invalidateBoard(p.Board)
 	s.invalidateDetail(ctx, id)
+
+	// 从「已发布」变成「待审」：必须从信息流下架，否则 /feed 还留着
+	// 那条已经不该公开的内容。
+	wasPublished := oldStatus == StatusPublished || oldStatus == ""
+	if wasPublished && p.Status != StatusPublished {
+		s.fireFeed(func(h FeedHook) {
+			h.PostDeleted(ctx, id)
+		})
+		s.auditModeration(ctx, p)
+	}
 	return p, nil
 }
 
