@@ -79,5 +79,100 @@ func (r *DetailRulePGRepo) KnownType(ctx context.Context, board post.Board) (boo
 	return ok, nil
 }
 
+// ListTypeRules 实现 post.DetailRuleRepo：一次查询取回全部启用类型及其规则。
+//
+// 为什么用一条 JOIN 而不是「先查类型、再逐个查规则」：
+// 后者是 N+1，类型一多就是十几次往返。这里用 LEFT JOIN 一次拿全，
+// 再在内存里按 type_code 分组。
+//
+// LEFT JOIN 而不是 INNER JOIN 是必须的：feedback / courtyard 这类
+// 「合法但无专属字段」的类型在 post_type_rule 里没有任何行，
+// INNER JOIN 会把它们整个丢掉——客户端就看不到这两个类型了。
+// 用 LEFT JOIN 让它们以「零字段」出现，这才是正确语义。
+func (r *DetailRulePGRepo) ListTypeRules(ctx context.Context) ([]post.TypeRule, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT t.code, t.name, t.sort_order,
+		       r.field, r.value_type, r.required, r.min_len, r.max_len,
+		       r.min_value, r.max_value, r.label
+		  FROM post_types t
+		  LEFT JOIN post_type_rule r ON r.type_code = t.code
+		 WHERE t.enabled
+		 ORDER BY t.sort_order, t.code, r.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	// 保持 SQL 给出的顺序（sort_order 升序），用切片 + 索引而不是 map 遍历，
+	// 否则每次返回顺序都可能不同，客户端列表会莫名跳动。
+	out := make([]post.TypeRule, 0, 8)
+	idx := make(map[string]int, 8)
+
+	for rows.Next() {
+		var (
+			code      string
+			name      string
+			sortOrder int
+			// LEFT JOIN 未命中时这些列全是 NULL，所以必须用指针接收。
+			field     *string
+			valueType *string
+			required  *bool
+			minLen    *int32
+			maxLen    *int32
+			minValue  *float64
+			maxValue  *float64
+			label     *string
+		)
+		if err := rows.Scan(&code, &name, &sortOrder,
+			&field, &valueType, &required, &minLen, &maxLen,
+			&minValue, &maxValue, &label); err != nil {
+			return nil, err
+		}
+
+		pos, ok := idx[code]
+		if !ok {
+			out = append(out, post.TypeRule{
+				Code:      code,
+				Name:      name,
+				SortOrder: sortOrder,
+				// 必须 make 空切片：nil 会序列化成 JSON null，
+				// 客户端得为「null 还是 []」多写一个判断。
+				Fields: make([]post.DetailRule, 0, 4),
+			})
+			pos = len(out) - 1
+			idx[code] = pos
+		}
+
+		// field 为 NULL 说明这是 LEFT JOIN 的空行（该类型无专属字段）。
+		if field == nil {
+			continue
+		}
+
+		d := post.DetailRule{Field: *field}
+		if valueType != nil {
+			d.ValueType = *valueType
+		}
+		if required != nil {
+			d.Required = *required
+		}
+		if minLen != nil {
+			d.MinLen = int(*minLen)
+		}
+		if maxLen != nil {
+			d.MaxLen = int(*maxLen)
+		}
+		d.MinValue = minValue
+		d.MaxValue = maxValue
+		if label != nil {
+			d.Label = *label
+		}
+		out[pos].Fields = append(out[pos].Fields, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // 编译期确认。
 var _ post.DetailRuleRepo = (*DetailRulePGRepo)(nil)

@@ -19,7 +19,7 @@ import (
 
 func TestSourcePriorAndSortMode(t *testing.T) {
 	wantPrior := map[SourceType]float64{
-		SourceActivity:        1.2,
+		SourceActivity:        1.5,
 		SourceSecondclassPost: 1.2,
 		SourceAnnouncement:    1.0,
 		SourcePost:            0.9,

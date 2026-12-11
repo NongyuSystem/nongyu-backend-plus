@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"sort"
 	"sync"
 
 	"nongyu-backend-plus/internal/content/post"
@@ -21,6 +22,17 @@ type DetailRuleMemoryRepo struct {
 	// 必须单独存：feedback/courtyard 是合法类型但**没有规则行**，
 	// 若用「有规则行」推断是否已登记，它们会被误判成未登记。
 	types map[post.Board]bool
+	// meta 存类型的中文名与排序权重，供 ListTypeRules 用。
+	//
+	// 单独一张表而不是并进 types：types 只表达「是否登记」，
+	// 把展示属性混进去会让那个 map 承担两种语义。
+	meta map[post.Board]typeMeta
+}
+
+// typeMeta 是类型的展示属性（与 post_types 表的 name / sort_order 对应）。
+type typeMeta struct {
+	name      string
+	sortOrder int
 }
 
 // NewDetailRuleMemoryRepo 构造空的内存规则仓库。
@@ -28,7 +40,53 @@ func NewDetailRuleMemoryRepo() *DetailRuleMemoryRepo {
 	return &DetailRuleMemoryRepo{
 		rules: map[post.Board][]post.DetailRule{},
 		types: map[post.Board]bool{},
+		meta:  map[post.Board]typeMeta{},
 	}
+}
+
+// SetTypeMeta 设置类型的中文名与排序权重（对应 post_types 的 name / sort_order）。
+//
+// 单独一个方法而不是并进 RegisterType：后者只表达「登记了」，
+// 中文名是可选的展示属性——不设时 ListTypeRules 返回空 name，
+// 客户端回落到内置文案。
+func (r *DetailRuleMemoryRepo) SetTypeMeta(board post.Board, name string, sortOrder int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.meta[board] = typeMeta{name: name, sortOrder: sortOrder}
+}
+
+// ListTypeRules 实现 DetailRuleRepo：返回全部已登记类型及其规则。
+//
+// 按 sortOrder 升序（同序时按 code 字典序），与 PG 版的 ORDER BY 一致——
+// 两个实现顺序不同会让单测与线上表现不一致，很难查。
+func (r *DetailRuleMemoryRepo) ListTypeRules(_ context.Context) ([]post.TypeRule, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	out := make([]post.TypeRule, 0, len(r.types))
+	for board := range r.types {
+		m := r.meta[board]
+		// 必须显式 make 空切片而不是靠 append(nil, ...)：
+		// 后者在源为空时返回 nil，JSON 序列化成 null，
+		// 客户端得为「null 还是 []」多写一个判断。
+		fields := make([]post.DetailRule, 0, len(r.rules[board]))
+		fields = append(fields, r.rules[board]...)
+		out = append(out, post.TypeRule{
+			Code:      string(board),
+			Name:      m.name,
+			SortOrder: m.sortOrder,
+			Fields:    fields,
+		})
+	}
+
+	// map 遍历顺序随机，必须显式排序，否则客户端列表每次刷新都可能变。
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SortOrder != out[j].SortOrder {
+			return out[i].SortOrder < out[j].SortOrder
+		}
+		return out[i].Code < out[j].Code
+	})
+	return out, nil
 }
 
 // RegisterType 登记一个类型（即使它没有专属字段）。
@@ -93,6 +151,13 @@ func NewSeedDetailRules() *DetailRuleMemoryRepo {
 	// feedback / courtyard：已登记但**不设规则行** → 它们的 detail 必须为空。
 	r.RegisterType(post.BoardFeedback)
 	r.RegisterType(post.BoardCourtyard)
+
+	// 类型中文名与排序，与迁移 0009 的种子保持一致
+	// （name / sort_order 逐字对齐，由 TestSeedMatchesMigration 守着）。
+	r.SetTypeMeta(post.BoardFeedback, "反馈", 10)
+	r.SetTypeMeta(post.BoardCourtyard, "院子", 20)
+	r.SetTypeMeta(post.BoardTeacherReview, "教师评价", 30)
+	r.SetTypeMeta(post.BoardCourseReview, "课程评价", 40)
 	return r
 }
 

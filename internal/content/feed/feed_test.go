@@ -72,12 +72,9 @@ func TestAllSourcesMatchSpecs(t *testing.T) {
 	}
 }
 
-// TestUnimplementedSourcesRejectWrites 验证 activity/ad 现在不能写入。
-//
-// 「留好接口以后做」不等于「留个后门」：字段未定前塞数据，
-// 将来定稿时要清洗未知结构的历史数据。
+// TestUnimplementedSourcesRejectWrites 验证未实现的来源（当前为 ad）不能写入。
 func TestUnimplementedSourcesRejectWrites(t *testing.T) {
-	for _, st := range []SourceType{SourceActivity, SourceAd} {
+	for _, st := range []SourceType{SourceAd} {
 		if st.IsImplemented() {
 			t.Fatalf("%q 现在不该标记为已实现", st)
 		}
@@ -491,14 +488,16 @@ func TestValidateTruncatesLongSummary(t *testing.T) {
 // 这是「为什么需要 feed_at 而不复用 published_at」的核心用例：
 // 下月才办的活动，按发布时间排会被埋在昨天的帖子下面。
 func TestFromActivityUsesStartAt(t *testing.T) {
-	// 注意：activity 当前未实现，FromActivity 会报错
-	_, err := FromActivity(1, "下月活动", "摘要", "",
-		time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC), "体育馆", nil)
-	if err == nil {
-		t.Fatal("activity 未实现时应报错（防止绕过 adapter 塞数据）")
+	start := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	it, err := FromActivity(1, "下月活动", "摘要", "/activities/1/cover", start, "体育馆", nil)
+	if err != nil {
+		t.Fatalf("FromActivity 失败：%v", err)
 	}
-	if !errors.Is(err, ErrInvalidSource) {
-		t.Fatalf("应返回 ErrInvalidSource，实际 %v", err)
+	if !it.FeedAt.Equal(start) {
+		t.Fatalf("活动 feed_at 应使用 startAt，期望 %v，实际 %v", start, it.FeedAt)
+	}
+	if it.SourceType != SourceActivity || it.SourceID != 1 {
+		t.Fatalf("来源不符：%+v", it)
 	}
 }
 

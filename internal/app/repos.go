@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"nongyu-backend-plus/internal/content/activity"
 	"nongyu-backend-plus/internal/content/announcement"
 	"nongyu-backend-plus/internal/content/chat"
 	"nongyu-backend-plus/internal/content/friend"
@@ -17,6 +18,7 @@ import (
 	"nongyu-backend-plus/internal/platform"
 	"nongyu-backend-plus/internal/skin"
 
+	activitystore "nongyu-backend-plus/internal/content/activity/store"
 	announcementstore "nongyu-backend-plus/internal/content/announcement/store"
 	chatstore "nongyu-backend-plus/internal/content/chat/store"
 	friendstore "nongyu-backend-plus/internal/content/friend/store"
@@ -71,6 +73,8 @@ type repoBundle struct {
 	Friends friend.Repo
 	// Chat 是实时聊天会话与消息。
 	Chat chat.Repo
+	// Activities 是农屿活动与动态临时表。
+	Activities activity.Repo
 	// Mode 供日志与 /status 报告「现在到底用的哪套」。
 	// 这个值必须如实反映实现，否则运维会误以为数据在库里。
 	Mode storeMode
@@ -93,6 +97,7 @@ func newRepoBundle(pool *pgxpool.Pool, now func() time.Time) (repoBundle, error)
 			Sites:         sitesstore.NewMemoryRepo(),
 			Friends:       friendstore.NewFriendMemoryRepo(now),
 			Chat:          chatstore.NewChatMemoryRepo(now),
+			Activities:    activitystore.NewActivityMemoryRepo(now),
 			Mode:          storeModeMemory,
 		}, nil
 	}

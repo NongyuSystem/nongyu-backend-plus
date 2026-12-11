@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	activitystore "nongyu-backend-plus/internal/content/activity/store"
 	announcementstore "nongyu-backend-plus/internal/content/announcement/store"
 	chatstore "nongyu-backend-plus/internal/content/chat/store"
 	friendstore "nongyu-backend-plus/internal/content/friend/store"
@@ -41,6 +42,7 @@ func newPGRepoBundle(pool *pgxpool.Pool, now func() time.Time) (repoBundle, erro
 		Sites:         sitesstore.NewPGRepo(pool),
 		Friends:       friendstore.NewFriendPGRepo(pool, now),
 		Chat:          chatstore.NewChatPGRepo(pool, now),
+		Activities:    activitystore.NewActivityPGRepo(pool, now),
 		Mode:          storeModePostgres,
 	}, nil
 }

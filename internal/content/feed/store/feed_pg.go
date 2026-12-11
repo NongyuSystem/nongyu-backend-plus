@@ -632,7 +632,7 @@ WHERE source_type = $1 AND source_id = $2 AND deleted_at IS NULL`
 
 // sourcePriorSQL 与 feed.SourcePrior 及 migrations/0027_content_ranking.sql 逐字一致。
 const sourcePriorSQL = `CASE source_type
-    WHEN 'activity'         THEN 1.2
+    WHEN 'activity'         THEN 1.5
     WHEN 'secondclass_post' THEN 1.2
     WHEN 'announcement'     THEN 1.0
     WHEN 'post'             THEN 0.9

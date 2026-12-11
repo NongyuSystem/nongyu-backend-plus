@@ -18,6 +18,7 @@ import (
 	"context"
 	"log/slog"
 
+	"nongyu-backend-plus/internal/content/activity"
 	"nongyu-backend-plus/internal/content/announcement"
 	"nongyu-backend-plus/internal/content/feed"
 	"nongyu-backend-plus/internal/content/post"
@@ -132,5 +133,33 @@ func (a feedAnnouncementAdapter) AnnouncementRemoved(ctx context.Context, annID 
 			a.logger.Warn("公告从内容流下架失败",
 				"err", err.Error(), "announcementID", annID)
 		}
+	}
+}
+
+// feedActivityAdapter 把农屿活动发布/下架事件同步进内容流。
+type feedActivityAdapter struct {
+	svc    *feed.Service
+	logger *slog.Logger
+}
+
+var _ activity.FeedHook = feedActivityAdapter{}
+
+func (a feedActivityAdapter) ActivityPublished(ctx context.Context, ev activity.FeedEvent) {
+	if err := a.svc.SyncActivity(ctx, feed.ActivityEvent{
+		ID:       ev.ID,
+		Title:    ev.Title,
+		Summary:  ev.Summary,
+		CoverURL: ev.CoverURL,
+		Location: ev.Location,
+		StartsAt: ev.StartsAt,
+		EndsAt:   ev.EndsAt,
+	}); err != nil && a.logger != nil {
+		a.logger.Warn("活动进内容流失败", "err", err.Error(), "activityID", ev.ID)
+	}
+}
+
+func (a feedActivityAdapter) ActivityRemoved(ctx context.Context, activityID int64) {
+	if err := a.svc.RemoveActivity(ctx, activityID); err != nil && a.logger != nil {
+		a.logger.Warn("活动从内容流下架失败", "err", err.Error(), "activityID", activityID)
 	}
 }

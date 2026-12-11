@@ -21,7 +21,7 @@ import (
 func SourcePrior(st SourceType) float64 {
 	switch st {
 	case SourceActivity:
-		return 1.2
+		return 1.5
 	case SourceSecondclassPost:
 		return 1.2
 	case SourceAnnouncement:

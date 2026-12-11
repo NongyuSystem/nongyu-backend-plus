@@ -111,6 +111,29 @@ func New(opts Options) *Service {
 	}
 }
 
+// ListTypeRules 返回全部已启用类型及其字段规则（含中文映射）。
+//
+// 给客户端做配置快照：渲染发帖表单、筛选器中文名都靠它。
+// 客户端不该自己维护一份 code→中文 的映射——管理员改了后台配置，
+// 客户端那份就过期了。
+//
+// 没配 repo 时返回空列表而不是报错：这是**只读配置**查询，
+// 缺配置说明服务没接规则表，客户端回落内置文案即可，不该因此拿 500。
+func (s *Service) ListTypeRules(ctx context.Context) ([]TypeRule, error) {
+	if s.detailRules == nil {
+		return []TypeRule{}, nil
+	}
+	rules, err := s.detailRules.ListTypeRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// 保证返回 [] 而不是 null（客户端不用为「没有类型」单独判空）。
+	if rules == nil {
+		return []TypeRule{}, nil
+	}
+	return rules, nil
+}
+
 // validateDetailFor 按类型规则校验 detail（数据驱动）。
 //
 // 规则从 DetailRuleRepo 读；没配 repo 时 fail-closed：

@@ -1,6 +1,7 @@
 package post
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -25,6 +26,15 @@ func RegisterPublic(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 	}
 	r.GET("/posts", listHandler(svc, userIDOf))
 	r.GET("/posts/:id", getHandler(svc, userIDOf))
+	// 类型配置快照：哪些类型可发、每类要哪些字段、中文名叫什么。
+	//
+	// 挂在公开路由是刻意的：客户端启动时就要拿到它来渲染发帖入口，
+	// 而浏览列表本身也是公开的。它只含**配置**（类型名、字段规则），
+	// 不含任何用户数据。
+	//
+	// 路径用 /posts/type-rules 而不是 /post-types：与 posts 资源同前缀，
+	// 客户端一眼能看出这是「发帖相关的配置」。
+	r.GET("/posts/type-rules", typeRulesHandler(svc))
 }
 
 // RegisterSession 挂载需要会话的写路由。
@@ -128,6 +138,35 @@ func toAdmin(p *Post) adminView {
 type listResponse struct {
 	Items []publicView `json:"items"`
 	Next  string       `json:"next,omitempty"`
+}
+
+// typeRulesResponse 是类型配置快照的响应体。
+//
+// 用 {items:[...]} 而不是裸数组：与本仓其它列表端点一致，
+// 将来要加 total / schemaVersion 这类顶层字段时不用改形状。
+type typeRulesResponse struct {
+	Items []TypeRule `json:"items"`
+}
+
+// typeRulesHandler 返回全部已启用类型及其字段规则（含中文映射）。
+//
+// 响应示例：
+//
+//	{"items":[{"code":"teacher_review","name":"教师评价","sortOrder":30,
+//	           "fields":[{"field":"teacherName","valueType":"string",
+//	                      "required":true,"label":"教师姓名"}]}]}
+//
+// 客户端据此渲染发帖表单（要哪些字段、中文叫什么、是否必填），
+// 不需要把类型和规则硬编码在客户端里。
+func typeRulesHandler(svc *Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		items, err := svc.ListTypeRules(c.Request.Context())
+		if err != nil {
+			apperr.WriteGin(c, fmt.Errorf("post: 读取类型规则失败: %w", err))
+			return
+		}
+		c.JSON(http.StatusOK, typeRulesResponse{Items: items})
+	}
 }
 
 // ---------- 读者侧 ----------

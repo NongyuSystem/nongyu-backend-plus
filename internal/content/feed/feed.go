@@ -34,7 +34,7 @@ const (
 	SourceSecondclassPost SourceType = "secondclass_post"
 	// SourceAnnouncement 学校通知。本库源：announcements 表双写。
 	SourceAnnouncement SourceType = "announcement"
-	// SourceActivity 农屿活动。**尚未实现**，字段结构待定。
+	// SourceActivity 农屿活动。本库源：activities 表双写。
 	SourceActivity SourceType = "activity"
 	// SourcePost 农屿用户帖子。本库源：posts 表双写。
 	SourcePost SourceType = "post"
@@ -63,7 +63,7 @@ var sourceSpecs = map[SourceType]sourceSpec{
 	SourcePost:            {implemented: true},
 	SourceAnnouncement:    {implemented: true},
 	SourceSecondclassPost: {implemented: true},
-	SourceActivity:        {implemented: false}, // 字段待定
+	SourceActivity:        {implemented: true},
 	SourceAd:              {implemented: false}, // 字段待定
 }
 

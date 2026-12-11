@@ -31,6 +31,27 @@ type DetailRule struct {
 	Label string `json:"label"`
 }
 
+// TypeRule 是「一个帖子类型 + 它的全部字段规则」。
+//
+// 给客户端用的配置快照：客户端据此渲染发帖表单（哪些字段、什么类型、
+// 中文叫什么、是否必填），不需要把类型和规则硬编码在客户端里。
+//
+// 为什么把 Name（类型中文名）也带出来：客户端要做筛选器/标签页，
+// 显示「教师评价」「课程评价」而不是 teacher_review / course_review。
+// 让客户端自己维护一份 code→中文 的映射会与后台配置漂移——
+// 管理员在后台改了名字，客户端仍显示旧的。
+type TypeRule struct {
+	// Code 是类型的稳定标识（落库值，不要给用户看）。
+	Code string `json:"code"`
+	// Name 是类型的中文展示名（来自 post_types.name）。
+	// 可能为空串：那时客户端应回落到内置文案。
+	Name string `json:"name"`
+	// SortOrder 是展示顺序（小者在前），与后台配置一致。
+	SortOrder int `json:"sortOrder"`
+	// Fields 是该类型的字段规则；无专属字段时是空数组（不是 null）。
+	Fields []DetailRule `json:"fields"`
+}
+
 // DetailRuleRepo 读取「类型 → 字段规则」的映射。
 //
 // 接口在域内、实现放 store（与其它 repo 一致）。
@@ -46,6 +67,14 @@ type DetailRuleRepo interface {
 	// 与 unknown_type（未登记）会给出同样的「零规则」，但语义完全不同——
 	// 前者合法，后者应被拒成 400 而不是拖到数据库层炸成 500。
 	KnownType(ctx context.Context, board Board) (bool, error)
+
+	// ListTypeRules 返回**全部已启用类型**及其字段规则，按 sort_order 升序。
+	//
+	// 给客户端做配置快照用（渲染发帖表单、筛选器中文名）。
+	// 只返回 enabled 的类型：停用类型不该出现在「可发帖类型」列表里。
+	//
+	// 与逐类型调 RulesFor 的区别：一次查询拿全，避免客户端 N+1。
+	ListTypeRules(ctx context.Context) ([]TypeRule, error)
 }
 
 // ValidateDetail 按规则校验 detail，并**只保留规则里声明过的字段**。

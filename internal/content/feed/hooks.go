@@ -100,3 +100,39 @@ func (s *Service) RemoveAnnouncement(ctx context.Context, annID int64) error {
 	}
 	return s.repo.DeleteBySource(ctx, SourceAnnouncement, annID, s.now())
 }
+
+// ActivityEvent 是农屿活动写进流所需的最小字段集。
+type ActivityEvent struct {
+	ID       int64
+	Title    string
+	Summary  string
+	CoverURL string
+	Location string
+	StartsAt time.Time
+	EndsAt   time.Time
+}
+
+// SyncActivity 把一条已发布的活动写进内容流（feed_at = StartsAt，expires_at = EndsAt）。
+func (s *Service) SyncActivity(ctx context.Context, ev ActivityEvent) error {
+	if ev.ID <= 0 {
+		return nil
+	}
+	var exp *time.Time
+	if !ev.EndsAt.IsZero() {
+		t := ev.EndsAt
+		exp = &t
+	}
+	it, err := FromActivity(ev.ID, ev.Title, ev.Summary, ev.CoverURL, ev.StartsAt, ev.Location, exp)
+	if err != nil {
+		return err
+	}
+	return s.repo.Upsert(ctx, it)
+}
+
+// RemoveActivity 下架一条活动。
+func (s *Service) RemoveActivity(ctx context.Context, activityID int64) error {
+	if activityID <= 0 {
+		return nil
+	}
+	return s.repo.DeleteBySource(ctx, SourceActivity, activityID, s.now())
+}

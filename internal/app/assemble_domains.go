@@ -27,6 +27,7 @@ import (
 	"nongyu-backend-plus/internal/app/notify"
 	"nongyu-backend-plus/internal/app/purger"
 	"nongyu-backend-plus/internal/config"
+	"nongyu-backend-plus/internal/content/activity"
 	"nongyu-backend-plus/internal/content/announcement"
 	"nongyu-backend-plus/internal/content/chat"
 	"nongyu-backend-plus/internal/content/feed"
@@ -573,7 +574,17 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	post.RegisterReviewQueries(engine, postSvc, currentUserIDOf)
 	logger.Info("帖子域已装配：读者侧 2 条 + 会话侧 11 条（含附件上传）")
 
-	// 把「帖子/公告 变更 → 同步进内容流」接上。
+	// 农屿活动域（独立前端 dist 托管 + 动态物理临时表 + 临时后端 API）。
+	activitySvc := activity.New(activity.Options{
+		Repo:        repos.Activities,
+		ObjectStore: objectStore,
+		Clock:       clock,
+	})
+	activity.RegisterPublic(engine, activitySvc)
+	activity.RegisterSession(engine, activitySvc, currentUserIDOf)
+	logger.Info("活动域已装配：公开/页面托管 6 条 + 会话记录 2 条")
+
+	// 把「帖子/公告/活动 变更 → 同步进内容流」接上。
 	//
 	// 用适配器而不是让域直接依赖 feed：业务域只声明「发生了什么」，
 	// 翻译成语义字段（标题/摘要/时间）是编排层的活。
@@ -586,7 +597,8 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 			logger: logger,
 		})
 		announcementSvc.SetFeedHook(feedAnnouncementAdapter{svc: feedSvc, logger: logger})
-		logger.Info("内容流写侧已接上：帖子发布/删除 + 公告发布/撤回")
+		activitySvc.SetFeedHook(feedActivityAdapter{svc: feedSvc, logger: logger})
+		logger.Info("内容流写侧已接上：帖子发布/删除 + 公告发布/撤回 + 活动发布/下架")
 	}
 	wireContentRanking(feedSvc, postSvc, clickDedup, &d, logger)
 
@@ -816,6 +828,7 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		)
 		announcement.RegisterAdmin(adminGroup, announcementSvc, announcementUserIDOf)
 		post.RegisterAdmin(adminGroup, postSvc)
+		activity.RegisterAdmin(adminGroup, activitySvc, currentUserIDOf)
 		// 消息管理端：跨用户查看 + 管理员发通知。与用户端 /messages* 分开挂，
 		// 因为用户端「只返回本人」是硬约束，管理端则要走独立的 AdminList 方法。
 		// 这里用同一 Repo 新建一个 Service：msgSvc 定义在上面的 AuthKey 条件块内，
