@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"nongyu-backend-plus/internal/platform"
+	"nongyu-backend-plus/internal/platform/model"
 	"nongyu-backend-plus/internal/school"
 )
 
@@ -337,6 +338,24 @@ type SessionStoreResolver struct {
 	sessions platform.SessionStore
 	users    platform.UserRepo
 	clock    platform.Clock
+	// cache 是会话的 Redis 副本（可选）。
+	//
+	// 为什么需要：ResolveSession 在每个已认证请求上跑，原本要打 2 次 PG
+	// （会话 + 用户）。连接池只有 25 条，1000 人抢活动时这里就是吞吐瓶颈。
+	//
+	// **安全性要点**：缓存只用于「读会话是否有效」，且 MarkRevoked 会在
+	// 缓存里写吊销标记（不删 key，避免与「未命中」混淆）。所以吊销后
+	// 缓存命中拿到的也是 revoked 状态，不会复活。
+	cache SessionCache
+}
+
+// SessionCache 是会话缓存的窄接口（只依赖需要的方法）。
+//
+// 用窄接口而不是直接依赖 *RedisSessionCache：本包不该 import 具体实现，
+// 测试也能注入替身。
+type SessionCache interface {
+	// CachedSession 读缓存；未命中返回 (nil, nil)——调用方应回落 PG。
+	CachedSession(ctx context.Context, id string) (*model.Session, error)
 }
 
 // NewSessionStoreResolver 构造解析器。
@@ -351,9 +370,22 @@ func NewSessionStoreResolver(sessions platform.SessionStore, users platform.User
 	return &SessionStoreResolver{sessions: sessions, users: users, clock: clock}
 }
 
+// WithSessionCache 注入会话缓存（可选）。返回自身便于链式调用。
+//
+// 不注入时行为与之前完全一致（每请求 2 次 PG）。注入后会话查询走 Redis，
+// 未命中才回落 PG——这是 1000 人并发时的关键吞吐改善。
+func (r *SessionStoreResolver) WithSessionCache(cache SessionCache) *SessionStoreResolver {
+	r.cache = cache
+	return r
+}
+
 // ResolveSession 实现 SessionResolver：查会话 → 判活跃 → 查用户 → 判状态。
+//
+// 会话查询先尝试 Redis 缓存（若已注入），未命中再回落 PG。
+// 用户查询每次都打 PG——账号是否被禁用必须实时，不能靠缓存，
+// 那是「封号后还能继续用」的安全边界。
 func (r *SessionStoreResolver) ResolveSession(ctx context.Context, sessionID string) (SessionInfo, error) {
-	sess, err := r.sessions.SessionByID(ctx, sessionID)
+	sess, err := r.loadSession(ctx, sessionID)
 	if platform.IsNotFound(err) {
 		return SessionInfo{}, ErrSessionInactive
 	}
@@ -381,6 +413,21 @@ func (r *SessionStoreResolver) ResolveSession(ctx context.Context, sessionID str
 		DeviceID:  sess.DeviceID,
 		Scope:     sess.Scope,
 	}, nil
+}
+
+// loadSession 先尝试缓存，未命中回落 PG。
+//
+// 缓存故障（Redis 挂了）时**直接回落 PG**，不报错——鉴权不该因为
+// 缓存不可用而失败，那会把「缓存故障」放大成「全站无法登录」。
+func (r *SessionStoreResolver) loadSession(ctx context.Context, sessionID string) (platform.Session, error) {
+	if r.cache != nil {
+		if cached, err := r.cache.CachedSession(ctx, sessionID); err == nil && cached != nil {
+			return *cached, nil
+		}
+		// err != nil 或 cached == nil 都继续回落：
+		// 前者是缓存故障，后者是未命中，两者的正确处理都是查权威源。
+	}
+	return r.sessions.SessionByID(ctx, sessionID)
 }
 
 func formatInt64(v int64) string {

@@ -240,7 +240,34 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*Announcement, er
 		return nil, err
 	}
 	s.recordAudit(ctx, "announcement.create", a.ID, "ok")
+
+	// **创建即发布必须走与 Publish 相同的后置动作**。
+	//
+	// 曾经这里直接 return：通知不发、信息流不进。结果同一份公告
+	// 「一步发布」与「存草稿→再发布」结果不同——运营勾了「立即发布」
+	// 只会看到「发布成功」，而全体学生收不到通知、/feed 首页也没有。
+	//
+	// 事后无法补救：对已发布公告再调 Publish 会被明确拒绝
+	// （published → published 不是合法转移），只能撤回再重发，
+	// 而那会给全体学生再发一轮通知。
+	if a.Status == StatusPublished {
+		s.afterPublished(ctx, a)
+	}
 	return a, nil
+}
+
+// afterPublished 是「一条公告已经处于已发布状态」之后必须做的所有事：
+// 派生通知 + 同步进内容流。
+//
+// 抽成方法而不是在两处各写一遍：Create(Publish=true) 与 Publish 是
+// 两条等价路径，任何一条漏掉后置动作都会造成用户可见的不一致。
+func (s *Service) afterPublished(ctx context.Context, a *Announcement) {
+	// 通知派生（旁路）：发布且对受众可见时通知受众集合。
+	// 必须在写入成功之后触发；幂等键含 PublishRevision，
+	// 因此「撤回再重发」能再通知一次（决策-通知派生规则.md Q4）。
+	s.firePublished(ctx, a)
+	// 同步进内容流（旁路：失败不影响发布结果）。
+	s.fireFeed(func(h FeedHook) { h.AnnouncementPublished(ctx, a) })
 }
 
 // UpdateInput 是编辑公告的入参。指针字段为 nil 表示「不改这一项」。
@@ -343,13 +370,7 @@ func (s *Service) Publish(ctx context.Context, id int64) (*Announcement, error) 
 		return nil, err
 	}
 	s.recordAudit(ctx, "announcement.publish", a.ID, "ok")
-
-	// 通知派生（旁路）：发布且对受众可见时通知受众集合。
-	// 必须在写入成功之后触发；幂等键含 PublishRevision，
-	// 因此「撤回再重发」能再通知一次（决策-通知派生规则.md Q4）。
-	s.firePublished(ctx, a)
-	// 同步进内容流（旁路：失败不影响发布结果）。
-	s.fireFeed(func(h FeedHook) { h.AnnouncementPublished(ctx, a) })
+	s.afterPublished(ctx, a)
 	return a, nil
 }
 
@@ -382,6 +403,10 @@ func (s *Service) Revoke(ctx context.Context, id int64) (*Announcement, error) {
 }
 
 // Delete 软删一条公告。已删的视为成功（幂等）。
+//
+// **删除也必须从内容流下架**：否则 /feed 里永远挂着一条点进去
+// 「已删除」的僵尸条目。撤回（Revoke）早就下架了，删除这条路径漏了——
+// 两条语义相近的入口（撤回/删除）对信息流做了不同的事，是明确的缺陷。
 func (s *Service) Delete(ctx context.Context, id int64) error {
 	if id <= 0 {
 		return content.Errorf(content.CodeValidationFailed, "公告 id 非法")
@@ -390,6 +415,8 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 		return err
 	}
 	s.recordAudit(ctx, "announcement.delete", id, "ok")
+	// 旁路：失败不影响删除结果（与撤回同一处理）。
+	s.fireFeed(func(h FeedHook) { h.AnnouncementRemoved(ctx, id) })
 	return nil
 }
 

@@ -558,23 +558,29 @@ func (r *FeedPGRepo) FindByID(ctx context.Context, id int64) (*feed.Item, error)
 SELECT id, source_type, source_id, title, summary, cover_url,
        feed_at, pinned, expires_at, signup_end_at, search_text, payload,
        click_count, like_count, favorite_count, reply_count, hot_score,
-       (source_type = 'ad') AS sponsored
+       (source_type = 'ad') AS sponsored,
+       deleted_at
 FROM feed_items WHERE id = $1`
 
 	var it feed.Item
 	var st string
+	var deletedAt *time.Time
 	err := r.pool.QueryRow(ctx, q, id).Scan(
 		&it.ID, &st, &it.SourceID, &it.Title, &it.Summary, &it.CoverURL,
 		&it.FeedAt, &it.Pinned, &it.ExpiresAt, &it.SignupEndAt,
 		&it.SearchText, &it.Payload,
 		&it.ClickCount, &it.LikeCount, &it.FavoriteCount, &it.ReplyCount, &it.HotScore,
 		&it.Sponsored,
+		&deletedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, feed.ErrNotFound
 		}
 		return nil, fmt.Errorf("feed: 查询单条失败：%w", err)
+	}
+	if deletedAt != nil {
+		it.DeletedAt = *deletedAt
 	}
 	it.SourceType = feed.SourceType(st)
 	return &it, nil

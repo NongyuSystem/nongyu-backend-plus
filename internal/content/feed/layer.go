@@ -27,6 +27,8 @@ package feed
 import (
 	"strings"
 	"time"
+
+	"nongyu-backend-plus/internal/platform/biztime"
 )
 
 // Layer 是内容在流里的层级。值越小越靠前。
@@ -162,7 +164,7 @@ func ParseActTime(raw string) (time.Time, bool) {
 		if f.dotAt >= 0 && s[f.dotAt] != '.' {
 			continue
 		}
-		if t, err := time.ParseInLocation(f.layout, s, time.Local); err == nil {
+		if t, err := time.ParseInLocation(f.layout, s, biztime.Zone); err == nil {
 			return t, true
 		}
 	}

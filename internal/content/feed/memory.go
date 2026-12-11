@@ -232,6 +232,11 @@ func (r *MemoryRepo) FindBySource(_ context.Context, st SourceType, sourceID int
 }
 
 // MarkDeleted 软删。
+// MarkDeleted 软删（幂等）。
+//
+// 内存实现直接删 map 条目（与 PG 的保留行 + deleted_at 不同）：
+// 内存仓储只用于测试与本地开发，没有历史统计需求。
+// 两种实现对外都表现为「FindByID 取不到」，语义一致。
 func (r *MemoryRepo) MarkDeleted(_ context.Context, id int64, _ time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -186,12 +186,31 @@ func (s *Service) Upsert(ctx context.Context, it *Item) error {
 	return s.repo.Upsert(ctx, it)
 }
 
-// Get 取单条详情。
+// Get 取单条详情（**读者侧**：已软删的一律不可见）。
+//
+// 过滤放在 Service 层而不是 repo：repo.FindByID 的契约是「含已软删」，
+// 因为 affinity 的采集路径也要按 id 取条目（那些条目可能已被软删但
+// 仍要参与历史统计）。读者侧的可见性判断属于业务规则，不该下沉到仓储。
+//
+// 曾经这条路直接透传 repo：删除的公告/活动在 /feed 列表里消失了，
+// 但 GET /feed/{id} 仍返回 200 和完整正文——撤回有 404 保护，
+// 删除反而没有，两条语义相近的入口行为不一致。
 func (s *Service) Get(ctx context.Context, id int64) (*Item, error) {
 	if id <= 0 {
 		return nil, ErrNotFound
 	}
-	return s.repo.FindByID(ctx, id)
+	it, err := s.repo.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if it == nil {
+		return nil, ErrNotFound
+	}
+	if !it.DeletedAt.IsZero() {
+		// 与列表同口径：删了就是不存在，不泄露「这条曾经存在」。
+		return nil, ErrNotFound
+	}
+	return it, nil
 }
 
 // EncodeCursor 把游标编成不透明串（供 handler 输出）。

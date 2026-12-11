@@ -95,6 +95,20 @@ func buildHTTPStack(cfg config.Config, infra infraDeps, logger *slog.Logger) (*h
 // 由 buildIdentityDeps 在 identityStore 就绪后调用：既满足「Use 先于路由注册」，
 // 又满足「认证要用到 identityStore」。
 func (s *httpStack) installAuthAndRateLimit(cfg config.Config, identityStore *identitystore.PGIdentityStore, clock platform.Clock, logger *slog.Logger) {
+	s.installAuthAndRateLimitWithCache(cfg, identityStore, nil, clock, logger)
+}
+
+// installAuthAndRateLimitWithCache 是带会话缓存的版本。
+//
+// 缓存让每个已认证请求的会话查询走 Redis 而不是 PG（未命中才回落）。
+// 用户状态查询仍然每次都打 PG——封号必须实时生效，那是安全边界。
+func (s *httpStack) installAuthAndRateLimitWithCache(
+	cfg config.Config,
+	identityStore *identitystore.PGIdentityStore,
+	sessionCache server.SessionCache,
+	clock platform.Clock,
+	logger *slog.Logger,
+) {
 	if cfg.AuthKey == "" {
 		return
 	}
@@ -102,6 +116,10 @@ func (s *httpStack) installAuthAndRateLimit(cfg config.Config, identityStore *id
 	s.limiter = server.NewRateLimiter(clock, cfg.RateLimitPerMinute, time.Minute)
 	if identityStore != nil {
 		resolver := server.NewSessionStoreResolver(identityStore, identityStore, clock)
+		// 注入会话缓存：未命中才回落 PG，大幅降低鉴权路径的 DB 压力。
+		if sessionCache != nil {
+			resolver.WithSessionCache(sessionCache)
+		}
 		s.engine.Use(server.RevocableAuthMiddleware(verifier, resolver, server.ScopeApp),
 			server.RateLimitMiddleware(s.limiter))
 		return

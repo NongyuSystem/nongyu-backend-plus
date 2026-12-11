@@ -225,7 +225,7 @@ func buildIdentityDeps(cfg config.Config, infra infraDeps, httpStack *httpStack,
 	}
 
 	// 认证与限流中间件必须在这里挂：它要 identityStore，而路由注册在更后面。
-	httpStack.installAuthAndRateLimit(cfg, identityStore, infra.clock, logger)
+	httpStack.installAuthAndRateLimitWithCache(cfg, identityStore, d.sessionCache, infra.clock, logger)
 
 	return d, nil
 }

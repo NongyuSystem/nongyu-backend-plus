@@ -47,6 +47,7 @@ import (
 	"nongyu-backend-plus/internal/ops/rtconfig"
 	rtstore "nongyu-backend-plus/internal/ops/rtconfig/store"
 	"nongyu-backend-plus/internal/platform"
+	"nongyu-backend-plus/internal/platform/biztime"
 	"nongyu-backend-plus/internal/platform/mail"
 	"nongyu-backend-plus/internal/school/jiaowu"
 	"nongyu-backend-plus/internal/school/presence"
@@ -252,7 +253,11 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 				logger.Info("推送（Noop）："+format, args...)
 			}}, time.Local)
 		} else {
-			tasksSvc.WithPush(fcm, time.Local)
+			// 深夜静默用业务时区（东八区），**不用 time.Local**：
+			// 生产镜像是 distroless 且未设 TZ，time.Local 实际是 UTC，
+			// 会让「22:00–08:00 静默」变成东八区 06:00–16:00 静默。
+			// 见 internal/platform/biztime 的说明。
+			tasksSvc.WithPush(fcm, biztime.Zone)
 			// 打印 sender 解析后的实际 project，而不是 cfg 里的原始值：
 			// FCM_PROJECT_ID 留空时会从凭据里取，日志该反映真值。
 			logger.Info("推送通道：FCM 已启用", "project", fcm.Project())

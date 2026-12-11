@@ -208,31 +208,48 @@ func (s *Service) keywordSet(ctx context.Context, major, college string) ([]stri
 //
 // since 为零值时**不设时间下限**（扫全部历史内容）。
 // 这在冷启动场景是必要的：库里可能只有历史内容（见 RecomputeAffinity 注释）。
+//
+// ## 为什么每个关键词只查一次
+//
+// 原实现是「每关键词 × 每来源类型」各查一次（13 关键词 × 5 来源 = 65 次），
+// 而且每次都是带 ILIKE 的列表查询。1000 人同时触发重算时，
+// 65 次 × 1000 = 6.5 万次查询，足以打满数据库。
+//
+// `Query.Source` 留空就是「不过滤来源」，所以一次查询就能拿到所有来源的
+// 命中，再按 source type 分桶计数——查询数从 65 降到 13（只与关键词数相关，
+// 与来源类型数量无关）。
+//
+// 这也是为什么把 limit 提到 kwHitScanLimit 而不是原来的 50：
+// 一次查询要覆盖所有来源的命中，样本太小会让计数失真。
 func (s *Service) countKeywordHits(ctx context.Context, kws []string, since time.Time) (map[SourceType]int, error) {
 	hits := map[SourceType]int{}
 	if len(kws) == 0 {
 		return hits, nil
 	}
 
-	// 逐关键词检索（走 pg_trgm / ILIKE），按来源类型累计。
-	//
-	// 为什么不在内存里扫全量：流内容可能几十万条，
-	// 拉回内存再匹配既慢又占内存；而 repo 的搜索已能走索引。
 	for _, kw := range kws {
-		for _, st := range AllSources() {
-			page, _, err := s.repo.List(ctx, Query{
-				Source:  st,
-				Keyword: kw,
-				From:    since,
-			}, Cursor{}, 50)
-			if err != nil {
-				return nil, err
-			}
-			hits[st] += len(page)
+		page, _, err := s.repo.List(ctx, Query{
+			// Source 留空 = 不过滤来源，一次拿全。
+			Keyword: kw,
+			From:    since,
+		}, Cursor{}, kwHitScanLimit)
+		if err != nil {
+			return nil, err
+		}
+		// 按来源分桶。只统计已知来源，未知来源忽略（不影响偏好权重）。
+		for _, it := range page {
+			hits[it.SourceType]++
 		}
 	}
 	return hits, nil
 }
+
+// kwHitScanLimit 是单次关键词扫描的取样上限。
+//
+// 调大是因为现在一次查询要覆盖全部来源（原来是按来源各查 50 条）。
+// 500 条在「3000 行流内容」的规模下足够覆盖；将来内容量上去后，
+// 应该改成 repo 层的 count 聚合查询而不是继续调大这个数。
+const kwHitScanLimit = 500
 
 // 行为记录：这些是「采集路径」，现在客户端还没上报，先把接口留好。
 

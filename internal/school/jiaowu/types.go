@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
-	"nongyu-backend-plus/internal/platform"
-	"nongyu-backend-plus/internal/school"
 	"strconv"
 	"strings"
 	"time"
+
+	"nongyu-backend-plus/internal/platform"
+	"nongyu-backend-plus/internal/platform/biztime"
+	"nongyu-backend-plus/internal/school"
 )
 
 // mapOutboundError 把 platform 实现层产出的哨兵错误翻译成 school 统一错误码。
@@ -150,9 +152,14 @@ func userOffsetDays(userID string) int {
 }
 
 // nextSemesterEnd 返回 strictlyAfter 之后（含当天的 00:00 之后）最近的一个学期末时刻。
-// 年份按 t 的时区构造，比较用 time.Time。
+//
+// **用业务时区构造而不是 t 的时区**：调用方传进来的 t 通常来自数据库
+// （timestamptz 读出来是 UTC 位置），若沿用 t.Location()，「07-10 零点」
+// 就成了 UTC 零点 = 东八区 8 点，学生在切换日 00:00–08:00 仍命中上学期缓存。
+//
+// 学期边界是业务语义（学校的日历），与学生数据存储时区无关。
 func nextSemesterEnd(t time.Time, ends []semesterEnd) time.Time {
-	loc := t.Location()
+	loc := biztime.Zone
 	year := t.Year()
 	var best time.Time
 	for _, e := range ends {
