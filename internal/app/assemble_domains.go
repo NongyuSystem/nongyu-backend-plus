@@ -212,9 +212,10 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	// 用服务端保管的 go-admin-tgt 现换学工 token（bridge 内部缓存 10 分钟）；
 	// 没有 tgt 保管能力（缺 TICKET_KEY/Redis）时不挂路由，避免 404 误导。
 	if id.tgtMgr != nil && infra.doer != nil {
+		tokenSource := bridge.NewXSGZTokenSource(id.tgtMgr, infra.doer)
 		signTaskSvc, serr := xsgz.NewSignTaskService(xsgz.SignTaskServiceOptions{
 			Doer:   infra.doer,
-			Tokens: bridge.NewXSGZTokenSource(id.tgtMgr, infra.doer),
+			Tokens: tokenSource,
 			Logger: logger,
 		})
 		if serr != nil {
@@ -223,8 +224,22 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 			xsgz.RegisterSignTask(engine, signTaskSvc)
 			logger.Info("学工周点名已装配：/school/xsgz/sign-task/{my-tasks,detail,sign-in,attachment}")
 		}
+
+		// 学工 PC 端三个子应用：请假 / 校外住宿（走读）/ 文件查询。
+		// 这几个子应用要求 token 先经过 EnterHall；PortalService 内部按 token 缓存做一次。
+		portalSvc, perr := xsgz.NewPortalService(xsgz.PortalServiceOptions{
+			Doer:   infra.doer,
+			Tokens: tokenSource,
+			Logger: logger,
+		})
+		if perr != nil {
+			logger.Warn("学工 PC 子应用端点未挂载：初始化失败", "err", perr)
+		} else {
+			xsgz.RegisterPortal(engine, portalSvc)
+			logger.Info("学工 PC 子应用已装配：/school/xsgz/{leave,day-boarder,file-query}/*")
+		}
 	} else {
-		logger.Warn("学工周点名端点未挂载：需要 tgt 保管（TICKET_KEY + Redis）")
+		logger.Warn("学工周点名 / PC 子应用端点未挂载：需要 tgt 保管（TICKET_KEY + Redis）")
 	}
 
 	// 用户任务板：把 EOL 课程学习平台的作业汇总成用户可见的列表。
