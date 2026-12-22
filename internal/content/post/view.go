@@ -52,6 +52,25 @@ type adminView struct {
 	AuthorID int64 `json:"authorId"`
 }
 
+// reactionResultView 是帖子点赞/收藏写接口的响应：回传最新计数与自己的反应状态，
+// 前端不再需要「乐观更新后拉一次详情」或自己维护计数。
+// 计数取自 post_reactions 实时聚合（与详情同一口径），write 与 count 在同一次请求内完成。
+type reactionResultView struct {
+	Status        string `json:"status"`
+	LikeCount     int    `json:"likeCount"`
+	FavoriteCount int    `json:"favoriteCount"`
+	LikedByMe     bool   `json:"likedByMe"`
+	FavoritedByMe bool   `json:"favoritedByMe"`
+}
+
+// commentReactionResultView 是评论点赞写接口的响应。
+// Spec 只给评论开放点赞（没有评论收藏），所以不带 favorite 字段。
+type commentReactionResultView struct {
+	Status    string `json:"status"`
+	LikeCount int    `json:"likeCount"`
+	LikedByMe bool   `json:"likedByMe"`
+}
+
 type replyView struct {
 	ID          int64     `json:"id"`
 	PostID      int64     `json:"postId"`

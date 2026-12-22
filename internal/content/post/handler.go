@@ -552,7 +552,14 @@ func reactHandler(svc *Service, userIDOf UserIDFunc, kind string, add bool) gin.
 				apperr.WriteGin(c, err)
 				return
 			}
-			c.JSON(http.StatusOK, gin.H{"status": "ok"})
+			// 回传最新计数与自己的反应状态：计数取 post_reactions 实时聚合，
+			// 与 GET /posts/:id 的 likeCount/favoriteCount 同一口径（不读缓存）。
+			likes, favorites := svc.ReactionCounts(c.Request.Context(), TargetPost, id)
+			st := svc.ReactionStateOf(c.Request.Context(), TargetPost, id, uid)
+			c.JSON(http.StatusOK, reactionResultView{
+				Status: "ok", LikeCount: likes, FavoriteCount: favorites,
+				LikedByMe: st.LikedByMe, FavoritedByMe: st.FavoritedByMe,
+			})
 		})
 	}
 }
@@ -579,7 +586,11 @@ func reactCommentHandler(svc *Service, userIDOf UserIDFunc, add bool) gin.Handle
 				apperr.WriteGin(c, err)
 				return
 			}
-			c.JSON(http.StatusOK, gin.H{"status": "ok"})
+			likes, _ := svc.ReactionCounts(c.Request.Context(), TargetComment, replyID)
+			st := svc.ReactionStateOf(c.Request.Context(), TargetComment, replyID, uid)
+			c.JSON(http.StatusOK, commentReactionResultView{
+				Status: "ok", LikeCount: likes, LikedByMe: st.LikedByMe,
+			})
 		})
 	}
 }
