@@ -1,6 +1,7 @@
 package post_test
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"testing"
@@ -118,4 +119,63 @@ func TestNestedReply_CommentLikeCount(t *testing.T) {
 		return
 	}
 	t.Fatal("详情里找不到二级评论")
+}
+
+// TestNestedReply_IsMine 详情里只有作者本人能看到自己评论的 isMine=true，
+// 其他登录用户与匿名读者恒 false（作者身份依旧不下发，匿名口径不变）。
+func TestNestedReply_IsMine(t *testing.T) {
+	r, _, _, _ := newEnv(t)
+	postID := createPost(t, r, "7", "isMine")
+	_, body := addReply(t, r, postID, "8", 0, "用户 8 的评论")
+	uid8Reply := replyIDOf(t, body)
+	_, body = addReply(t, r, postID, "7", 0, "用户 7 的评论")
+	uid7Reply := replyIDOf(t, body)
+	p := "/posts/" + strconv.FormatInt(postID, 10)
+
+	checks := []struct {
+		viewer string
+		want   map[int64]bool
+	}{
+		{"8", map[int64]bool{uid8Reply: true, uid7Reply: false}},
+		{"7", map[int64]bool{uid8Reply: false, uid7Reply: true}},
+		{"9", map[int64]bool{uid8Reply: false, uid7Reply: false}},
+		{"", map[int64]bool{uid8Reply: false, uid7Reply: false}}, // 匿名读者
+	}
+	for _, c := range checks {
+		_, detail := do(t, r, http.MethodGet, p, c.viewer, nil)
+		replies, _ := detail["replies"].([]any)
+		got := map[int64]bool{}
+		for _, raw := range replies {
+			rv := raw.(map[string]any)
+			got[int64(rv["id"].(float64))] = rv["isMine"] == true
+		}
+		if len(got) != 2 {
+			t.Fatalf("viewer=%s 期望 2 条评论，得到 %d", c.viewer, len(got))
+		}
+		for id, want := range c.want {
+			if got[id] != want {
+				t.Fatalf("viewer=%s reply %d 的 isMine = %v，期望 %v", c.viewer, id, got[id], want)
+			}
+		}
+	}
+}
+
+// TestNestedReply_TargetUserRecorded 多级评论落库时记录被回复者（父评论作者），
+// 一级评论的 target 为 0；这是「谁回复了我」与后续「我的互动」查询的基础。
+func TestNestedReply_TargetUserRecorded(t *testing.T) {
+	r, _, repo, _ := newEnv(t)
+	postID := createPost(t, r, "7", "targetUser")
+	_, body := addReply(t, r, postID, "8", 0, "一级评论")
+	first := replyIDOf(t, body)
+	_, body = addReply(t, r, postID, "9", first, "回复用户 8")
+	second := replyIDOf(t, body)
+
+	firstReply, err := repo.FindReplyByID(context.Background(), first)
+	if err != nil || firstReply.TargetUserID != 0 {
+		t.Fatalf("一级评论 targetUserID = %d（err=%v），期望 0", firstReply.TargetUserID, err)
+	}
+	secondReply, err := repo.FindReplyByID(context.Background(), second)
+	if err != nil || secondReply.TargetUserID != 8 {
+		t.Fatalf("二级评论 targetUserID = %d（err=%v），期望 8", secondReply.TargetUserID, err)
+	}
 }

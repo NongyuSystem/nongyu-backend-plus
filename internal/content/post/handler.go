@@ -395,6 +395,8 @@ func getHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 			rv.LikeCount, _ = svc.ReactionCounts(c.Request.Context(), TargetComment, r.ID)
 			if viewerID > 0 {
 				rv.LikedByMe = svc.ReactionStateOf(c.Request.Context(), TargetComment, r.ID, viewerID).LikedByMe
+				// 作者本人认出自己的评论（其它读者恒 false，匿名口径不变）。
+				rv.IsMine = r.AuthorID == viewerID
 			}
 			replies = append(replies, rv)
 		}
@@ -522,7 +524,7 @@ func replyHandler(svc *Service, userIDOf UserIDFunc) gin.HandlerFunc {
 			}
 			c.JSON(http.StatusCreated, gin.H{"data": replyView{
 				ID: r.ID, PostID: r.PostID, Body: r.Body, PublishedAt: r.PublishedAt,
-				ParentReplyID: r.ParentReplyID,
+				ParentReplyID: r.ParentReplyID, IsMine: true,
 			}})
 		})
 	}

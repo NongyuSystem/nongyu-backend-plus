@@ -787,14 +787,18 @@ func (s *Service) AddReply(ctx context.Context, actorID, postID, parentReplyID i
 	if parentReplyID < 0 {
 		return nil, apperr.Errorf(apperr.CodeValidationFailed, "父评论 id 非法")
 	}
+	var targetUserID int64
 	if parentReplyID > 0 {
 		parent, err := s.repo.FindReplyByID(ctx, parentReplyID)
 		if err != nil || parent.Deleted() || parent.PostID != postID {
 			return nil, apperr.Errorf(apperr.CodeNotFound, "父评论不存在")
 		}
+		// 记录被回复者：多级评论时是父评论作者，落库供「谁回复了我」查询。
+		// 一级评论留 0——帖主收到的是 reply 通知，不需要在这里重复记。
+		targetUserID = parent.AuthorID
 	}
 	r := &Reply{
-		PostID: postID, ParentReplyID: parentReplyID,
+		PostID: postID, ParentReplyID: parentReplyID, TargetUserID: targetUserID,
 		Body: body, AuthorID: actorID, PublishedAt: s.clock.Now(),
 	}
 	if err := s.repo.CreateReply(ctx, r); err != nil {

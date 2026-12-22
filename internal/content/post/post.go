@@ -322,9 +322,12 @@ type Reply struct {
 	// 非 0 时由 Service.AddReply 校验父评论存在、未软删且属于同一帖子。
 	ParentReplyID int64
 	// AuthorID 仅服务端使用，绝不下发给其它调用方。
-	AuthorID    int64
-	PublishedAt time.Time
-	DeletedAt   *time.Time
+	AuthorID int64
+	// TargetUserID 是被回复的父评论作者（parentReplyID > 0 时）；0 表示一级评论。
+	// 只记直接父评论作者，供「谁回复了我」与后续「我的互动」查询使用。
+	TargetUserID int64
+	PublishedAt  time.Time
+	DeletedAt    *time.Time
 }
 
 // Deleted 判断是否已软删。

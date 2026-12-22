@@ -62,9 +62,12 @@ type replyView struct {
 	ParentReplyID int64 `json:"parentReplyId"`
 	// 该评论的点赞数（逐请求现算，不缓存；与帖子的 likeCount 同一口径）。
 	LikeCount int `json:"likeCount"`
-	// 留言作者**不下发**（匿名），但「我是否赞过这条留言」要下发，
-	// 否则前端无法把点赞按钮画成已选中态。
+	// 留言作者**不下发**（匿名），但下面两个「我」相关字段要下发：
+	// - likedByMe：前端把点赞按钮画成已选中态；
+	// - isMine：作者本人据此显示「删除我的评论」入口（ anonymity 不破，
+	//   只有登录用户能认出自己那条，其他人恒 false）。
 	LikedByMe bool `json:"likedByMe"`
+	IsMine    bool `json:"isMine"`
 }
 
 func toPublic(p *Post, viewerID int64) publicView {

@@ -641,11 +641,16 @@ func (r *PostPGRepo) CreateReply(ctx context.Context, rp *post.Reply) error {
 	if rp.ParentReplyID > 0 {
 		parentID = rp.ParentReplyID
 	}
+	// target_user_id 用 NULL 表示一级评论（没有「被回复的评论作者」）。
+	var targetUserID any
+	if rp.TargetUserID > 0 {
+		targetUserID = rp.TargetUserID
+	}
 	err = tx.QueryRow(ctx, `
-		INSERT INTO post_replies (post_id, body, author_id, parent_reply_id, published_at)
-		VALUES ($1,$2,$3,$4,$5)
+		INSERT INTO post_replies (post_id, body, author_id, parent_reply_id, target_user_id, published_at)
+		VALUES ($1,$2,$3,$4,$5,$6)
 		RETURNING id, published_at`,
-		rp.PostID, rp.Body, rp.AuthorID, parentID, publishedAt,
+		rp.PostID, rp.Body, rp.AuthorID, parentID, targetUserID, publishedAt,
 	).Scan(&rp.ID, &rp.PublishedAt)
 	if err != nil {
 		return err
@@ -669,7 +674,8 @@ func (r *PostPGRepo) CreateReply(ctx context.Context, rp *post.Reply) error {
 // ListReplies 实现 post.Repo：publishedAt 升序、同刻 ID 升序（先来先看）。
 func (r *PostPGRepo) ListReplies(ctx context.Context, postID int64, limit int) ([]*post.Reply, error) {
 	sql := `
-		SELECT id, post_id, body, author_id, COALESCE(parent_reply_id, 0), published_at, deleted_at
+		SELECT id, post_id, body, author_id, COALESCE(parent_reply_id, 0),
+		       COALESCE(target_user_id, 0), published_at, deleted_at
 		  FROM post_replies
 		 WHERE post_id = $1 AND deleted_at IS NULL
 		 ORDER BY published_at ASC, id ASC`
@@ -689,7 +695,7 @@ func (r *PostPGRepo) ListReplies(ctx context.Context, postID int64, limit int) (
 	for rows.Next() {
 		var rp post.Reply
 		if err := rows.Scan(&rp.ID, &rp.PostID, &rp.Body, &rp.AuthorID,
-			&rp.ParentReplyID, &rp.PublishedAt, &rp.DeletedAt); err != nil {
+			&rp.ParentReplyID, &rp.TargetUserID, &rp.PublishedAt, &rp.DeletedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, &rp)
@@ -701,9 +707,11 @@ func (r *PostPGRepo) ListReplies(ctx context.Context, postID int64, limit int) (
 func (r *PostPGRepo) FindReplyByID(ctx context.Context, id int64) (*post.Reply, error) {
 	var rp post.Reply
 	err := r.pool.QueryRow(ctx, `
-		SELECT id, post_id, body, author_id, COALESCE(parent_reply_id, 0), published_at, deleted_at
+		SELECT id, post_id, body, author_id, COALESCE(parent_reply_id, 0),
+		       COALESCE(target_user_id, 0), published_at, deleted_at
 		  FROM post_replies WHERE id = $1`, id,
-	).Scan(&rp.ID, &rp.PostID, &rp.Body, &rp.AuthorID, &rp.ParentReplyID, &rp.PublishedAt, &rp.DeletedAt)
+	).Scan(&rp.ID, &rp.PostID, &rp.Body, &rp.AuthorID, &rp.ParentReplyID,
+		&rp.TargetUserID, &rp.PublishedAt, &rp.DeletedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, apperr.Errorf(apperr.CodeNotFound, "留言不存在")
 	}

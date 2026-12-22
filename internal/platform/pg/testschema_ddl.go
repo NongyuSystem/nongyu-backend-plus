@@ -237,7 +237,8 @@ func identityDDLStatements() []string {
 			published_at timestamptz NOT NULL DEFAULT now(),
 			created_at   timestamptz NOT NULL DEFAULT now(),
 			deleted_at   timestamptz,
-			parent_reply_id bigint
+			parent_reply_id bigint,
+			target_user_id bigint
 		)`,
 		`CREATE TABLE IF NOT EXISTS post_reactions (
 			id          bigserial   PRIMARY KEY,
