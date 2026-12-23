@@ -146,12 +146,12 @@ func TestPublicOverflowAndLazyReap(t *testing.T) {
 	svc := New(Options{
 		Clock: clk,
 		RoomConfig: RoomConfig{
-			MaxOnline:        30,
-			TickInterval:     20 * time.Millisecond,
-			GracePeriod:      5 * time.Second,
-			EmptyIdlePublic:  10 * time.Second,
+			MaxOnline:         30,
+			TickInterval:      20 * time.Millisecond,
+			GracePeriod:       5 * time.Second,
+			EmptyIdlePublic:   10 * time.Second,
 			EmptyIdlePersonal: 10 * time.Second,
-			Now:              clk.Now,
+			Now:               clk.Now,
 		},
 	})
 	defer svc.Shutdown()
