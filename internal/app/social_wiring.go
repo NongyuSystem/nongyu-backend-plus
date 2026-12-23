@@ -73,6 +73,7 @@ func assembleSocial(
 	if d.notifier != nil {
 		friendSvc.SetHook(friendNotifyAdapter{notify: d.notifier}.Handle)
 	}
+	d.metaverseCanVisit = friendSvc.CanInteract
 	friend.Register(engine, friendSvc, currentUserIDOf)
 
 	// 2. 聊天广播总线（配了 REDIS_ADDR 走 Redis Pub/Sub；未配退化为进程内并显式告警）

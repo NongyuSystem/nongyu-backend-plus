@@ -42,6 +42,7 @@ import (
 	"nongyu-backend-plus/internal/content/chat"
 	"nongyu-backend-plus/internal/extras/track"
 	identitylogin "nongyu-backend-plus/internal/identity/login"
+	"nongyu-backend-plus/internal/metaverse"
 	"nongyu-backend-plus/internal/platform"
 	"nongyu-backend-plus/internal/platform/mail"
 	"nongyu-backend-plus/internal/school/schoolauth"
@@ -112,6 +113,7 @@ type App struct {
 	chatHubCancel       context.CancelFunc
 	chatHubDone         <-chan struct{}
 	closeChatBus        func() error
+	metaverseSvc        *metaverse.Service
 	cancelRankRecompute context.CancelFunc
 	rankRecomputeDone   <-chan struct{}
 	// pgPool 是业务仓储的连接池（未配 DATABASE_URL 时为 nil）。
@@ -159,6 +161,9 @@ func (a *App) Shutdown(timeout time.Duration) error {
 		case <-a.chatHubDone:
 		case <-time.After(2 * time.Second):
 		}
+	}
+	if a.metaverseSvc != nil {
+		a.metaverseSvc.Shutdown()
 	}
 
 	// 热度重算后台循环：必须在 pgPool 关闭前停止。

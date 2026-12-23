@@ -121,6 +121,7 @@ func New(cfg config.Config, logger *slog.Logger) (*App, error) {
 		chatHubCancel:       domains.chatHubCancel,
 		chatHubDone:         domains.chatHubDone,
 		closeChatBus:        domains.closeChatBus,
+		metaverseSvc:        domains.metaverseSvc,
 		cancelRankRecompute: domains.cancelRankRecompute,
 		rankRecomputeDone:   domains.rankRecomputeDone,
 		pgPool:              pgPool,

@@ -42,6 +42,7 @@ import (
 	identityflow "nongyu-backend-plus/internal/identity/flow"
 	identityuser "nongyu-backend-plus/internal/identity/user"
 	"nongyu-backend-plus/internal/message"
+	"nongyu-backend-plus/internal/metaverse"
 	"nongyu-backend-plus/internal/ops"
 	"nongyu-backend-plus/internal/ops/dockerops"
 	"nongyu-backend-plus/internal/ops/rtconfig"
@@ -85,6 +86,8 @@ type domainDeps struct {
 	// 让管理端路由段（adminGroup 在本函数后面才建）能注册 chat.RegisterAdmin。
 	// 只在 cfg.AuthKey 非空时非 nil。
 	chatSvc             *chat.Service
+	metaverseSvc        *metaverse.Service
+	metaverseCanVisit   func(ctx context.Context, viewerID, ownerID int64) (bool, error)
 	cancelRankRecompute context.CancelFunc
 	rankRecomputeDone   <-chan struct{}
 }
@@ -961,6 +964,7 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	if err := assembleSocial(cfg, engine, id, repos, &d, httpStack, clock, objectStore, logger, chatModeration, postSvc); err != nil {
 		return d, err
 	}
+	assembleMetaverse(cfg, engine, pgPool, &d, clock, objectStore, logger, chatModeration)
 
 	// ── 管理端路由组 ──────────────────────────────────────────────
 	//
@@ -1051,6 +1055,10 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		if d.chatSvc != nil {
 			chat.RegisterAdmin(adminGroup, d.chatSvc)
 			logger.Info("管理端群管理已装配：GET/PATCH /admin/groups*")
+		}
+		if d.metaverseSvc != nil {
+			metaverse.RegisterAdmin(adminGroup, d.metaverseSvc, currentUserIDOf)
+			logger.Info("管理端元宇宙已装配：/admin/metaverse/*")
 		}
 
 		// ── 管理端用户管理 ────────────────────────────────────────
