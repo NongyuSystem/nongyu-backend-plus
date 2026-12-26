@@ -744,6 +744,124 @@ func (r *PostMemoryRepo) ListReceivedInteractions(_ context.Context, authorID in
 	return rows, nil
 }
 
+// myPostSummary 抽取帖子摘要（含计数与附件 key 的副本）。
+func myPostSummary(p *post.Post) post.MyPostSummaryRow {
+	atts := make([]string, len(p.Attachments))
+	copy(atts, p.Attachments)
+	return post.MyPostSummaryRow{
+		ID:            p.ID,
+		Title:         p.Title,
+		Board:         p.Board,
+		Attachments:   atts,
+		LikeCount:     p.LikeCount,
+		FavoriteCount: p.FavoriteCount,
+		ReplyCount:    p.ReplyCount,
+		ClickCount:    p.ClickCount,
+	}
+}
+
+// ListMyReactions 实现 post.Repo：按 (created_at DESC, id DESC) 列出我发起的帖子点赞/收藏。
+// 自己的匿名反应对本人可见；关联帖子软删时排除。
+func (r *PostMemoryRepo) ListMyReactions(_ context.Context, userID int64, kind post.ReactionKind, after post.InteractionCursor, limit int) ([]post.MyReactionRow, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var rows []post.MyReactionRow
+	for _, rn := range r.reaction {
+		if rn.TargetType != post.TargetPost || rn.UserID != userID {
+			continue
+		}
+		if kind != "" && rn.Kind != kind {
+			continue
+		}
+		p, ok := r.posts[rn.TargetID]
+		if !ok || p.DeletedAt != nil {
+			continue
+		}
+		if !after.Zero() {
+			if rn.CreatedAt.After(after.CreatedAt) {
+				continue
+			}
+			if rn.CreatedAt.Equal(after.CreatedAt) && rn.ID >= after.ID {
+				continue
+			}
+		}
+		rows = append(rows, post.MyReactionRow{
+			ID:        rn.ID,
+			Kind:      rn.Kind,
+			CreatedAt: rn.CreatedAt,
+			Post:      myPostSummary(p),
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if !rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
+			return rows[i].CreatedAt.After(rows[j].CreatedAt)
+		}
+		return rows[i].ID > rows[j].ID
+	})
+	if limit > 0 && len(rows) > limit {
+		rows = rows[:limit]
+	}
+	return rows, nil
+}
+
+// ListMyComments 实现 post.Repo：按 (published_at DESC, id DESC) 列出我发表且未软删的评论。
+// 关联帖子软删时排除；评论点赞数与 likedByMe 逐条现算（与详情口径一致）。
+func (r *PostMemoryRepo) ListMyComments(_ context.Context, authorID int64, after post.InteractionCursor, limit int) ([]post.MyCommentRow, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var rows []post.MyCommentRow
+	for _, rp := range r.replies {
+		if rp.AuthorID != authorID || rp.DeletedAt != nil {
+			continue
+		}
+		p, ok := r.posts[rp.PostID]
+		if !ok || p.DeletedAt != nil {
+			continue
+		}
+		if !after.Zero() {
+			if rp.PublishedAt.After(after.CreatedAt) {
+				continue
+			}
+			if rp.PublishedAt.Equal(after.CreatedAt) && rp.ID >= after.ID {
+				continue
+			}
+		}
+		var likeCount int
+		var likedByMe bool
+		for _, rn := range r.reaction {
+			if rn.TargetType != post.TargetComment || rn.TargetID != rp.ID || rn.Kind != post.ReactionLike {
+				continue
+			}
+			likeCount++
+			if rn.UserID == authorID {
+				likedByMe = true
+			}
+		}
+		rows = append(rows, post.MyCommentRow{
+			ID:            rp.ID,
+			PostID:        rp.PostID,
+			ParentReplyID: rp.ParentReplyID,
+			Body:          rp.Body,
+			PublishedAt:   rp.PublishedAt,
+			LikeCount:     likeCount,
+			LikedByMe:     likedByMe,
+			Post:          myPostSummary(p),
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if !rows[i].PublishedAt.Equal(rows[j].PublishedAt) {
+			return rows[i].PublishedAt.After(rows[j].PublishedAt)
+		}
+		return rows[i].ID > rows[j].ID
+	})
+	if limit > 0 && len(rows) > limit {
+		rows = rows[:limit]
+	}
+	return rows, nil
+}
+
 // ---------- 深拷贝 ----------
 
 // statusOrPublishedMem 把空状态补成 published。

@@ -147,6 +147,15 @@ type Repo interface {
 	// kind 为空串表示不过滤（like 与 favorite 均返回），否则只取对应反应。
 	// 排序按 (created_at DESC, id DESC)。
 	ListReceivedInteractions(ctx context.Context, authorID int64, kind ReactionKind, after InteractionCursor, limit int) ([]ReceivedInteractionRow, error)
+
+	// ListMyReactions 分页列出 currentUser 发起的帖子点赞/收藏（含自己的匿名反应）。
+	// kind 为空串表示 like 与 favorite 均返回；只取关联帖子未软删的行。
+	// 排序按 (created_at DESC, id DESC)。
+	ListMyReactions(ctx context.Context, userID int64, kind ReactionKind, after InteractionCursor, limit int) ([]MyReactionRow, error)
+
+	// ListMyComments 分页列出 currentUser 发表且未软删的评论，只取关联帖子未软删的行。
+	// 同时现算每条评论的评论点赞数与「我是否赞过」，排序按 (published_at DESC, id DESC)。
+	ListMyComments(ctx context.Context, authorID int64, after InteractionCursor, limit int) ([]MyCommentRow, error)
 }
 
 // PageCursor 是帖子列表的游标。

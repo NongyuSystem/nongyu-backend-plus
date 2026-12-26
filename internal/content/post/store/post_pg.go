@@ -1103,6 +1103,116 @@ func (r *PostPGRepo) ListReceivedInteractions(ctx context.Context, authorID int6
 	return out, rows.Err()
 }
 
+// ListMyReactions 实现 post.Repo：按 (created_at DESC, id DESC) 列出我发起的帖子点赞/收藏。
+// 包含自己的匿名反应；关联帖子软删时排除。
+func (r *PostPGRepo) ListMyReactions(ctx context.Context, userID int64, kind post.ReactionKind, after post.InteractionCursor, limit int) ([]post.MyReactionRow, error) {
+	args := []any{userID}
+	where := `r.target_type = 'post' AND r.user_id = $1 AND p.deleted_at IS NULL`
+	if kind != "" {
+		args = append(args, string(kind))
+		where += ` AND r.reaction = $` + strconv.Itoa(len(args))
+	}
+	if !after.Zero() {
+		args = append(args, after.CreatedAt, after.ID)
+		p1 := strconv.Itoa(len(args) - 1)
+		p2 := strconv.Itoa(len(args))
+		where += ` AND (r.created_at < $` + p1 + ` OR (r.created_at = $` + p1 + ` AND r.id < $` + p2 + `))`
+	}
+	args = append(args, limit)
+	limitPos := strconv.Itoa(len(args))
+
+	rows, err := r.pool.Query(ctx, `
+		SELECT r.id, r.reaction, r.created_at,
+		       p.id, p.title, p.board, p.attachments,
+		       p.like_count, p.favorite_count, p.reply_count, p.click_count
+		  FROM post_reactions r
+		  JOIN posts p ON p.id = r.target_id
+		 WHERE `+where+`
+		 ORDER BY r.created_at DESC, r.id DESC
+		 LIMIT $`+limitPos,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []post.MyReactionRow
+	for rows.Next() {
+		var row post.MyReactionRow
+		var reactStr, boardStr string
+		if err := rows.Scan(
+			&row.ID, &reactStr, &row.CreatedAt,
+			&row.Post.ID, &row.Post.Title, &boardStr, &row.Post.Attachments,
+			&row.Post.LikeCount, &row.Post.FavoriteCount, &row.Post.ReplyCount, &row.Post.ClickCount,
+		); err != nil {
+			return nil, err
+		}
+		row.Kind = post.ReactionKind(reactStr)
+		row.Post.Board = post.Board(boardStr)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+// ListMyComments 实现 post.Repo：按 (published_at DESC, id DESC) 列出我发表且未软删的评论。
+// 关联帖子软删时排除；评论点赞数与 likedByMe 用相关子查询现算。
+func (r *PostPGRepo) ListMyComments(ctx context.Context, authorID int64, after post.InteractionCursor, limit int) ([]post.MyCommentRow, error) {
+	args := []any{authorID}
+	where := `rp.author_id = $1 AND rp.deleted_at IS NULL AND p.deleted_at IS NULL`
+	if !after.Zero() {
+		args = append(args, after.CreatedAt, after.ID)
+		p1 := strconv.Itoa(len(args) - 1)
+		p2 := strconv.Itoa(len(args))
+		where += ` AND (rp.published_at < $` + p1 + ` OR (rp.published_at = $` + p1 + ` AND rp.id < $` + p2 + `))`
+	}
+	args = append(args, limit)
+	limitPos := strconv.Itoa(len(args))
+
+	rows, err := r.pool.Query(ctx, `
+		SELECT rp.id, rp.post_id, COALESCE(rp.parent_reply_id, 0), rp.body, rp.published_at,
+		       COALESCE((
+		           SELECT COUNT(*) FROM post_reactions lr
+		            WHERE lr.target_type = 'comment' AND lr.target_id = rp.id
+		              AND lr.reaction = 'like'
+		       ), 0) AS like_count,
+		       EXISTS (
+		           SELECT 1 FROM post_reactions lr
+		            WHERE lr.target_type = 'comment' AND lr.target_id = rp.id
+		              AND lr.reaction = 'like' AND lr.user_id = $1
+		       ) AS liked_by_me,
+		       p.id, p.title, p.board, p.attachments,
+		       p.like_count, p.favorite_count, p.reply_count, p.click_count
+		  FROM post_replies rp
+		  JOIN posts p ON p.id = rp.post_id
+		 WHERE `+where+`
+		 ORDER BY rp.published_at DESC, rp.id DESC
+		 LIMIT $`+limitPos,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []post.MyCommentRow
+	for rows.Next() {
+		var row post.MyCommentRow
+		var boardStr string
+		if err := rows.Scan(
+			&row.ID, &row.PostID, &row.ParentReplyID, &row.Body, &row.PublishedAt,
+			&row.LikeCount, &row.LikedByMe,
+			&row.Post.ID, &row.Post.Title, &boardStr, &row.Post.Attachments,
+			&row.Post.LikeCount, &row.Post.FavoriteCount, &row.Post.ReplyCount, &row.Post.ClickCount,
+		); err != nil {
+			return nil, err
+		}
+		row.Post.Board = post.Board(boardStr)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
 // statusOrDefault 把空状态补成 published。
 //
 // 为什么需要：Status 是后加字段，既有代码路径（测试、导入脚本）可能不设它。

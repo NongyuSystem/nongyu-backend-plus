@@ -53,6 +53,9 @@ func RegisterSession(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 	r.GET("/posts/type-rules", typeRulesHandler(svc))
 	r.GET("/posts/me/received-summary", receivedSummaryHandler(svc, userIDOf))
 	r.GET("/posts/me/interactions", receivedInteractionsHandler(svc, userIDOf))
+	// 发起侧「我的互动」：我点赞/收藏的帖子、我发表的评论。
+	r.GET("/posts/me/reactions", myReactionsHandler(svc, userIDOf))
+	r.GET("/posts/me/comments", myCommentsHandler(svc, userIDOf))
 	r.POST("/posts/:id/click", clickHandler(svc, userIDOf))
 	r.POST("/posts/:id/replies", replyHandler(svc, userIDOf))
 	r.POST("/posts/:id/like", reactHandler(svc, userIDOf, "like", true))

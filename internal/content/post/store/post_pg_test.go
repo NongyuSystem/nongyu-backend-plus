@@ -854,3 +854,166 @@ func TestPostPGRepo_ReceivedSummaryAndInteractions(t *testing.T) {
 		t.Fatalf("page2 应剩 200 的实名点赞：%+v err=%v", page2, err)
 	}
 }
+
+// TestPostPGRepo_MyInteractions 验收发起侧「我的点赞/收藏/评论」在 PG 侧的
+// 筛选、游标分页、软删排除、匿名自见与评论点赞现算。
+func TestPostPGRepo_MyInteractions(t *testing.T) {
+	pool := newPostTrackPool(t)
+	cur := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	repo := store.NewPostPGRepo(pool, func() time.Time { return cur })
+	ctx := context.Background()
+
+	p1 := &post.Post{
+		Board: post.BoardCourtyard, Title: "作品1", Body: "正文",
+		Attachments: []string{"posts/cover.jpg"}, AuthorID: 100,
+		PublishedAt: cur, ClickCount: 5, LikeCount: 3, FavoriteCount: 2, ReplyCount: 4,
+	}
+	if err := repo.Create(ctx, p1); err != nil {
+		t.Fatal(err)
+	}
+	p2 := &post.Post{
+		Board: post.BoardFeedback, Title: "作品2", Body: "正文",
+		AuthorID: 100, PublishedAt: cur,
+	}
+	if err := repo.Create(ctx, p2); err != nil {
+		t.Fatal(err)
+	}
+	p3 := &post.Post{
+		Board: post.BoardCourtyard, Title: "软删作品", Body: "正文",
+		AuthorID: 100, PublishedAt: cur,
+	}
+	if err := repo.Create(ctx, p3); err != nil {
+		t.Fatal(err)
+	}
+
+	// 用户 300 的 5 条反应（含匿名、含软删帖上的、含同刻并列）。
+	cur = cur.Add(time.Minute)
+	if _, err := repo.AddReaction(ctx, &post.Reaction{TargetType: post.TargetPost, TargetID: p1.ID, Kind: post.ReactionLike, UserID: 300, Anonymous: true}); err != nil {
+		t.Fatal(err)
+	}
+	cur = cur.Add(time.Minute)
+	if _, err := repo.AddReaction(ctx, &post.Reaction{TargetType: post.TargetPost, TargetID: p1.ID, Kind: post.ReactionFavorite, UserID: 300}); err != nil {
+		t.Fatal(err)
+	}
+	cur = cur.Add(time.Minute)
+	if _, err := repo.AddReaction(ctx, &post.Reaction{TargetType: post.TargetPost, TargetID: p2.ID, Kind: post.ReactionLike, UserID: 300}); err != nil {
+		t.Fatal(err)
+	}
+	cur = cur.Add(time.Minute)
+	if _, err := repo.AddReaction(ctx, &post.Reaction{TargetType: post.TargetPost, TargetID: p3.ID, Kind: post.ReactionLike, UserID: 300}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AddReaction(ctx, &post.Reaction{TargetType: post.TargetPost, TargetID: p3.ID, Kind: post.ReactionFavorite, UserID: 300}); err != nil {
+		t.Fatal(err)
+	}
+	cur = cur.Add(time.Minute)
+	if _, err := repo.AddReaction(ctx, &post.Reaction{TargetType: post.TargetPost, TargetID: p2.ID, Kind: post.ReactionFavorite, UserID: 300}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AddReaction(ctx, &post.Reaction{TargetType: post.TargetPost, TargetID: p1.ID, Kind: post.ReactionLike, UserID: 400}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.MarkDeleted(ctx, p3.ID, cur); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := repo.ListMyReactions(ctx, 300, "", post.InteractionCursor{}, 10)
+	if err != nil || len(all) != 4 {
+		t.Fatalf("ListMyReactions(all) 期望 4 条，实际 %d err=%v", len(all), err)
+	}
+	// 同刻并列按 id DESC：后插入的 p2 收藏在前。
+	if all[0].Kind != post.ReactionFavorite || all[0].Post.ID != p2.ID {
+		t.Fatalf("同刻应按 id DESC 排序：%+v", all[0])
+	}
+	if all[3].Post.ID != p1.ID || all[3].Kind != post.ReactionLike {
+		t.Fatalf("首条匿名点赞应可见：%+v", all[3])
+	}
+	if all[3].Post.LikeCount != 3 || all[3].Post.FavoriteCount != 2 ||
+		all[3].Post.ReplyCount != 4 || all[3].Post.ClickCount != 5 ||
+		len(all[3].Post.Attachments) != 1 || all[3].Post.Attachments[0] != "posts/cover.jpg" {
+		t.Fatalf("帖子摘要/计数不符：%+v", all[3].Post)
+	}
+	likes, err := repo.ListMyReactions(ctx, 300, post.ReactionLike, post.InteractionCursor{}, 10)
+	if err != nil || len(likes) != 2 {
+		t.Fatalf("ListMyReactions(like) 期望 2 条，实际 %d err=%v", len(likes), err)
+	}
+	favs, err := repo.ListMyReactions(ctx, 300, post.ReactionFavorite, post.InteractionCursor{}, 10)
+	if err != nil || len(favs) != 2 {
+		t.Fatalf("ListMyReactions(favorite) 期望 2 条，实际 %d err=%v", len(favs), err)
+	}
+	// 游标翻页：limit=2 两页无重复无遗漏
+	page1, err := repo.ListMyReactions(ctx, 300, "", post.InteractionCursor{}, 2)
+	if err != nil || len(page1) != 2 {
+		t.Fatalf("reactions page1 失败: %d err=%v", len(page1), err)
+	}
+	page2, err := repo.ListMyReactions(ctx, 300, "", post.InteractionCursor{CreatedAt: page1[1].CreatedAt, ID: page1[1].ID}, 2)
+	if err != nil || len(page2) != 2 || page2[0].ID != all[2].ID || page2[1].ID != all[3].ID {
+		t.Fatalf("reactions page2 不符：%+v err=%v", page2, err)
+	}
+
+	// 用户 300 的 3 条评论（c1/c2 同刻；c3 在软删帖上；另有一条软删评论）。
+	cur = cur.Add(5 * time.Minute)
+	c1 := &post.Reply{PostID: p1.ID, AuthorID: 300, Body: "评论1"}
+	if err := repo.CreateReply(ctx, c1); err != nil {
+		t.Fatal(err)
+	}
+	c2 := &post.Reply{PostID: p1.ID, ParentReplyID: c1.ID, AuthorID: 300, Body: "回复2"}
+	if err := repo.CreateReply(ctx, c2); err != nil {
+		t.Fatal(err)
+	}
+	cur = cur.Add(time.Minute)
+	c3 := &post.Reply{PostID: p3.ID, AuthorID: 300, Body: "软删帖评论"}
+	if err := repo.CreateReply(ctx, c3); err != nil {
+		t.Fatal(err)
+	}
+	c4 := &post.Reply{PostID: p1.ID, AuthorID: 300, Body: "待删评论"}
+	if err := repo.CreateReply(ctx, c4); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.MarkReplyDeleted(ctx, c4.ID, cur); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CreateReply(ctx, &post.Reply{PostID: p1.ID, AuthorID: 400, Body: "他人评论"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 评论点赞：c1 被 300 与 400 赞；c2 仅被 400 赞 + 收藏（不计入 likeCount）。
+	if _, err := repo.AddReaction(ctx, &post.Reaction{TargetType: post.TargetComment, TargetID: c1.ID, Kind: post.ReactionLike, UserID: 300}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AddReaction(ctx, &post.Reaction{TargetType: post.TargetComment, TargetID: c1.ID, Kind: post.ReactionLike, UserID: 400}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AddReaction(ctx, &post.Reaction{TargetType: post.TargetComment, TargetID: c2.ID, Kind: post.ReactionLike, UserID: 400}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AddReaction(ctx, &post.Reaction{TargetType: post.TargetComment, TargetID: c2.ID, Kind: post.ReactionFavorite, UserID: 400}); err != nil {
+		t.Fatal(err)
+	}
+
+	comments, err := repo.ListMyComments(ctx, 300, post.InteractionCursor{}, 10)
+	if err != nil || len(comments) != 2 {
+		t.Fatalf("ListMyComments 期望 2 条，实际 %d err=%v", len(comments), err)
+	}
+	if comments[0].ID != c2.ID || comments[1].ID != c1.ID {
+		t.Fatalf("同刻评论应按 id DESC：%+v", comments)
+	}
+	if comments[0].LikeCount != 1 || comments[0].LikedByMe || comments[0].ParentReplyID != c1.ID {
+		t.Fatalf("c2 点赞/父评论不符：%+v", comments[0])
+	}
+	if comments[1].LikeCount != 2 || !comments[1].LikedByMe || comments[1].ParentReplyID != 0 {
+		t.Fatalf("c1 点赞/父评论不符：%+v", comments[1])
+	}
+	if comments[1].Post.ID != p1.ID || comments[1].Post.Board != post.BoardCourtyard ||
+		comments[1].Post.LikeCount != 3 || len(comments[1].Post.Attachments) != 1 {
+		t.Fatalf("评论关联帖子摘要不符：%+v", comments[1].Post)
+	}
+	cp1, err := repo.ListMyComments(ctx, 300, post.InteractionCursor{}, 1)
+	if err != nil || len(cp1) != 1 {
+		t.Fatalf("comments page1 失败: %d err=%v", len(cp1), err)
+	}
+	cp2, err := repo.ListMyComments(ctx, 300, post.InteractionCursor{CreatedAt: cp1[0].PublishedAt, ID: cp1[0].ID}, 1)
+	if err != nil || len(cp2) != 1 || cp2[0].ID != c1.ID {
+		t.Fatalf("comments page2 不符：%+v err=%v", cp2, err)
+	}
+}
