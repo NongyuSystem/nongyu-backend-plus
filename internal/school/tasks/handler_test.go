@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -194,6 +195,9 @@ func TestHTTPSyncIdempotent(t *testing.T) {
 	}
 	if sr.ShouldNotify {
 		t.Fatal("无新任务不该提示")
+	}
+	if !strings.Contains(string(body), `"newTaskKeys":[]`) {
+		t.Fatalf("无新任务时 newTaskKeys 应为 [] 而非 null：%s", body)
 	}
 }
 

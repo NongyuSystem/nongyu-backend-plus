@@ -209,8 +209,9 @@ func buildCache(cfg config.Config) (*platform.RedisCache, error) {
 func buildOutboundDoer(cfg config.Config) (doer platform.HTTPDoer, kind string) {
 	if cfg.HTTPEnforce {
 		return platform.NewRealHTTPDoer(platform.RealHTTPDoerOptions{
-			AllowedHosts: outboundAllowlist(cfg.HTTPAllowlist),
-			Timeout:      time.Duration(cfg.HTTPTimeoutSec) * time.Second,
+			AllowedHosts:      outboundAllowlist(cfg.HTTPAllowlist),
+			AllowPrivateHosts: parseAllowlist(cfg.HTTPAllowPrivateHosts),
+			Timeout:           time.Duration(cfg.HTTPTimeoutSec) * time.Second,
 		}), "real"
 	}
 	return platform.NewMockHTTPDoer(platform.DoerPolicy{
@@ -259,6 +260,8 @@ func outboundAllowlist(extra string) []string {
 		"jiaowu.sicau.edu.cn",
 		"auth.sicau.edu.cn",
 		"webvpn.sicau.edu.cn",
+		// EOL 课程学习平台：任务板预热 CAS 会话（/LoginCAS）与校验课程页直连。
+		"eol.sicau.edu.cn",
 		// 学工系统：唯一数据源。tgt 换 access token、enterHall、student/detail 全打它。
 		"xsgz.sicau.edu.cn",
 		// 中国天气网实况接口：extras/weather 每轮定时拉三校区天气。

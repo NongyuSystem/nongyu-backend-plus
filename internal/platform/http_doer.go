@@ -34,6 +34,11 @@ type RealHTTPDoerOptions struct {
 	// AllowedHosts 出站目标白名单（主机名）。校验用 req.URL.Hostname()，
 	// 复用 caps_mock.go 的 hostInAllowlist：大小写不敏感、忽略端口。
 	AllowedHosts []string
+	// AllowPrivateHosts 是「允许解析到内网 IP」的显式白名单主机（仍需同时在
+	// AllowedHosts 内）。仅用于校园网分域 DNS 场景：学校域名在校内 DNS 下解析为
+	// 10.x 内网地址（如 webvpn/eol.sicau.edu.cn），部署在校园网内的服务端必须
+	// 访问它们；未登记的主机一律维持 SSRF 闸门（解析到私网即零出站拒绝）。
+	AllowPrivateHosts []string
 	// Timeout 整次请求超时（client.Timeout）。<=0 回落 defaultOverallTimeout。
 	Timeout time.Duration
 	// DialTimeout 连接 + TLS 握手超时。<=0 回落 defaultDialTimeout。
@@ -52,9 +57,10 @@ type RealHTTPDoerOptions struct {
 
 // RealHTTPDoer 是发真实网络请求的 HTTPDoer 实现。
 type RealHTTPDoer struct {
-	client       *http.Client
-	allowedHosts []string
-	maxBodyBytes int64
+	client            *http.Client
+	allowedHosts      []string
+	allowPrivateHosts []string
+	maxBodyBytes      int64
 }
 
 // NewRealHTTPDoer 按 opts 构造真实出站实现。
@@ -97,9 +103,10 @@ func NewRealHTTPDoer(opts RealHTTPDoerOptions) *RealHTTPDoer {
 	client.Timeout = timeout
 
 	return &RealHTTPDoer{
-		client:       client,
-		allowedHosts: append([]string(nil), opts.AllowedHosts...),
-		maxBodyBytes: maxBody,
+		client:            client,
+		allowedHosts:      append([]string(nil), opts.AllowedHosts...),
+		allowPrivateHosts: append([]string(nil), opts.AllowPrivateHosts...),
+		maxBodyBytes:      maxBody,
 	}
 }
 
@@ -192,9 +199,12 @@ func resolvedAddrs(ctx context.Context, host string) ([]net.IP, bool) {
 //
 // 安全上真正的威胁是「域名解析成功且落到内网 IP」，那条路径一定 ok=true
 // 且命中 isForbiddenIP → 被拦下，不会被上面两类放行规则削弱。
-func guardResolvedIPs(ctx context.Context, host string) error {
+func guardResolvedIPs(ctx context.Context, host string, allowPrivate []string) error {
 	if net.ParseIP(host) != nil {
 		return nil // IP 字面量：显式登记的精确目标，无 DNS rebinding 面
+	}
+	if len(allowPrivate) > 0 && hostInAllowlist(host, allowPrivate) {
+		return nil // 部署方显式登记的「可解析到内网」主机（校园网分域 DNS）
 	}
 	ips, ok := resolvedAddrs(ctx, host)
 	if !ok {
@@ -246,7 +256,7 @@ func (d *RealHTTPDoer) Do(ctx context.Context, req *http.Request) (*http.Respons
 	// 一旦被解析到环回/私有/链路本地（含云元数据 169.254.169.254）/组播地址，
 	// 就在这里零出站拒绝，绝不把请求发进内网。IP 字面量（显式登记的精确目标）
 	// 与解析不出的域名不受此闸门影响（见 guardResolvedIPs 注释）。
-	if err := guardResolvedIPs(ctx, host); err != nil {
+	if err := guardResolvedIPs(ctx, host, d.allowPrivateHosts); err != nil {
 		return nil, err
 	}
 

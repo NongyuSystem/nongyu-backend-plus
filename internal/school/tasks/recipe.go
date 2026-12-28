@@ -180,21 +180,41 @@ func (s *Service) Recipes(ctx context.Context, userID int64, semester string) (R
 
 	cookies := []Cookie{{Name: gatewayTicketCookieName, Value: ticket}}
 
-	// ③ step1：课程列表（用于枚举 classId）
-	coursesAddr, err := school.Encode("https://eol.sicau.edu.cn" + eolCoursesPath)
-	if err != nil {
-		return resp, fmt.Errorf("%w：%v", ErrEncodeFailed, err)
+	// ②.5 预热 EOL 的 CAS 会话（可选）：
+	// EOL 只认自己的 ASP.NET 会话 Cookie，单带网关票请求编码后的 EOL 地址会
+	// 302 到 /LoginCAS。预热成功就把 EOL 会话 Cookie 下发，并改走 EOL 直连地址
+	// （实测 eol.sicau.edu.cn 校内外均可直连）；失败则保留旧的编码地址 + 网关票。
+	directEOL := false
+	if s.eolWarmer != nil {
+		warmCtx, cancel := context.WithTimeout(ctx, eolWarmTimeout)
+		eolCookies, werr := s.eolWarmer(warmCtx, ticket)
+		cancel()
+		if werr == nil && len(eolCookies) > 0 {
+			cookies = eolCookies
+			directEOL = true
+			resp.Mode = "direct"
+		}
 	}
 
-	// ④ step2：任务列表（按 classId 重复）
-	// 先用占位 classId 编码出模板，再把密文后的 classId 换回占位符。
-	//
-	// 注意：WebVPN 只编码主机，path 与 query 保持明文，
-	// 所以 {classId} 出现在 query 里可以被安全地当作模板使用。
-	tasksTemplate, err := school.Encode(
-		"https://eol.sicau.edu.cn" + eolTasksPath + "?classid={classId}")
-	if err != nil {
-		return resp, fmt.Errorf("%w：%v", ErrEncodeFailed, err)
+	// ③ step1：课程列表（用于枚举 classId）
+	var coursesAddr, tasksTemplate string
+	if directEOL {
+		coursesAddr = eolOrigin + eolCoursesPath
+		tasksTemplate = eolOrigin + eolTasksPath + "?classid={classId}"
+	} else {
+		coursesAddr, err = school.Encode(eolOrigin + eolCoursesPath)
+		if err != nil {
+			return resp, fmt.Errorf("%w：%v", ErrEncodeFailed, err)
+		}
+		// ④ step2：任务列表（按 classId 重复）
+		// 先用占位 classId 编码出模板，再把密文后的 classId 换回占位符。
+		//
+		// 注意：WebVPN 只编码主机，path 与 query 保持明文，
+		// 所以 {classId} 出现在 query 里可以被安全地当作模板使用。
+		tasksTemplate, err = school.Encode(eolOrigin + eolTasksPath + "?classid={classId}")
+		if err != nil {
+			return resp, fmt.Errorf("%w：%v", ErrEncodeFailed, err)
+		}
 	}
 
 	resp.Steps = []RecipeStep{

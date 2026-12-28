@@ -52,6 +52,7 @@ import (
 	"nongyu-backend-plus/internal/platform/mail"
 	"nongyu-backend-plus/internal/school/jiaowu"
 	"nongyu-backend-plus/internal/school/presence"
+	"nongyu-backend-plus/internal/school/schoolauth"
 	"nongyu-backend-plus/internal/school/secondclass"
 	scstore "nongyu-backend-plus/internal/school/secondclass/store"
 	"nongyu-backend-plus/internal/school/sites"
@@ -324,7 +325,10 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 	// 这是如实汇报（客户端据此引导重登），比下发死链好。
 	if infra.webvpnStore != nil {
 		tasksSvc.WithTicketProvider(tasksTicketAdapter{jiaowu: jiaowuSvc, logger: logger})
-		logger.Info("任务板配方已接入网关票：GET /school/tasks/recipes 可下发编码地址")
+		// EOL 的 CAS 会话预热：用网关票经 auth 换 ST 再回投 EOL /LoginCAS，
+		// 拿到 EOL 会话 Cookie 后配方改发「直连 EOL 地址 + 会话 Cookie」。
+		tasksSvc.WithEOLSessionWarmer(tasks.NewEOLSessionWarmer(infra.doer, schoolauth.DecryptYWTB))
+		logger.Info("任务板配方已接入网关票与 EOL 会话预热：GET /school/tasks/recipes 可下发取数配方")
 	} else {
 		logger.Warn("任务板配方未接入网关票：recipes 将返回 session=unavailable")
 	}

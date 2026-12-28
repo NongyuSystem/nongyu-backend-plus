@@ -59,6 +59,13 @@ type Service struct {
 	// tickets 是取网关票的能力（P2）。为 nil 表示未接票库，
 	// 此时 recipes 会如实返回 session=unavailable，而不是下发打不开的地址。
 	tickets TicketProvider
+
+	// eolWarmer 用网关票预热 EOL 的 CAS 会话（可选）。
+	//
+	// EOL 与统一认证是两套会话：只带网关票去请求编码后的 EOL 地址会 302 到
+	// EOL /LoginCAS。接入它之后，recipes 会在服务端把 EOL 会话换出来，
+	// 下发「直连 EOL 地址 + EOL 会话 Cookie」；为 nil 时退回旧的「编码地址 + 网关票」。
+	eolWarmer EOLSessionWarmer
 }
 
 // New 构造 Service。store 必须非 nil。
@@ -100,6 +107,12 @@ func (s *Service) WithTicketProvider(p TicketProvider) *Service {
 	return s
 }
 
+// WithEOLSessionWarmer 注入 EOL 会话预热能力（需要网关票）。
+func (s *Service) WithEOLSessionWarmer(w EOLSessionWarmer) *Service {
+	s.eolWarmer = w
+	return s
+}
+
 // SyncInput 是一次同步的入参。
 type SyncInput struct {
 	UserID    int64
@@ -119,7 +132,9 @@ type SyncInput struct {
 //
 // 幂等性：同一份数据重复回传，第二次应全部 unchanged。
 func (s *Service) Sync(ctx context.Context, in SyncInput) (SyncResult, error) {
-	var res SyncResult
+	// NewTaskKeys 显式初始化为空切片：没有新任务时 JSON 也要是 []，不能是 null，
+	// 否则客户端按非空数组解析会直接报错（实测第二次同步踩到）。
+	res := SyncResult{NewTaskKeys: []string{}}
 
 	if in.UserID == 0 {
 		return res, errors.New("tasks: Sync 需要 userID")

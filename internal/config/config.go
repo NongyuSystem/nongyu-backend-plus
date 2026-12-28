@@ -61,6 +61,10 @@ type Config struct {
 	// HTTPAllowlist 是出站目标白名单，逗号分隔的主机名列表。
 	// 完整强制策略由 HTTPDoer 实现层落地；缺项时为空（骨架期不强制）。
 	HTTPAllowlist string
+	// HTTPAllowPrivateHosts 是允许解析到内网地址的白名单主机（逗号分隔，仍需在
+	// HTTPAllowlist 内）。校园网分域 DNS 下学校域名解析为 10.x 时显式登记；
+	// 未登记主机解析到私网仍按 SSRF 拒绝。
+	HTTPAllowPrivateHosts string
 	// HTTPEnforce 是否启用出站闸口强制（白名单/超时/302/Set-Cookie）。
 	// 缺省 false 保留骨架期 mock 行为；生产装配显式置 true。
 	HTTPEnforce bool
@@ -188,6 +192,7 @@ func Load() (Config, error) {
 		TicketKey:               envOr("TICKET_KEY", placeholderTicketKey),
 		HTTPTimeoutSec:          envIntOr("HTTP_TIMEOUT_SEC", 5),
 		HTTPAllowlist:           envOr("HTTP_ALLOWLIST", ""),
+		HTTPAllowPrivateHosts:   envOr("HTTP_ALLOW_PRIVATE_HOSTS", ""),
 		HTTPEnforce:             envBoolOr("HTTP_ENFORCE", true),   // 生产默认启用出站闸口
 		AccelEnabled:            envBoolOr("ACCEL_ENABLED", false), // 门户免密未验证，默认关闭
 		AuthKey:                 envOr("AUTH_KEY", ""),             // 生产强校验要求非空
