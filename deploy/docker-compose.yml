@@ -24,7 +24,8 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # Postgres 18+ 要求挂载到 /var/lib/postgresql（不是 .../data），与生产 compose 保持一致。
+      - pgdata:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U nongyu -d nongyu"]
       interval: 3s

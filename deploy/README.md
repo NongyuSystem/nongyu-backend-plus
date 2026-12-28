@@ -1,21 +1,22 @@
 # 部署说明（生产）
 
 后端是独立 Git 仓库（嵌套在 monorepo 的 `apps/` 下，由自身仓库管理）。
-**两个 CI 分工**：
+**CI/CD 分工**：
 
 | 平台 | 文件 | 职责 |
 | --- | --- | --- |
 | GitHub Actions | `.github/workflows/ci.yml` | `make check`（静态检查 + 格式 + 全部测试）验证编译/错误；通过后在 main 上推送 `deploy-*` 标签触发 Gitee Go |
 | Gitee Go | `.workflow/deploy.yml` | 服务器侧（shell@agent）编译二进制 + 服务器本地重建镜像 + 探活回滚 |
-| GitHub Actions（客户端仓库） | `nongyu-app-plus/.github/workflows/ci.yml`、`release.yml` | 客户端单测 + Release 构建；`v*` 标签发布时建 GitHub Release、推 Gitee `release-assets` 分支并触发服务端发布 |
+| GitHub Actions（客户端仓库） | `nongyu-app-plus/.github/workflows/ci.yml`、`release.yml` | `ci.yml` 跑单测 + Release 构建；`release.yml` 在 `v*` 标签时构建 APK、建 GitHub Release、推 `release-assets` 并触发服务端发布 |
 | Gitee Go（本仓库） | `.workflow/app-release.yml` | 服务器侧把 `release-assets` 的 APK 登记进应用发布域，并用 hdiffz 生成增量补丁 |
 
 客户端发版链（详见文末「客户端自动发布」）：
 
 ```
 客户端 push tag v<versionName>
-  ├─ GitHub Actions release.yml：单测 + assembleUserRelease → GitHub Release
-  ├─ 推 release-assets 分支到 Gitee 客户端仓库（APK + release.json）
+  ├─ GitHub Actions ci.yml：master/PR 单测 + assembleUserRelease 验证
+  ├─ GitHub Actions release.yml：构建 APK → GitHub Release
+  ├─ release-assets（APK + release.json）先推 GitHub，再把同一 commit 直推 Gitee 客户端仓库
   └─ 推 deploy-app-<versionName>-<run> 标签到本仓库 Gitee
         └─ Gitee Go .workflow/app-release.yml（主机组 nongyu-prod 服务器执行）
               └─ 拉 release-assets → POST /admin/releases 登记整包
@@ -34,7 +35,7 @@ GitHub 的 `main` push 会同步一份到 Gitee；但 Gitee 的镜像同步**不
   ├─ GitHub Actions ci.yml：make check（编译/格式/测试验证）
   │     └─ 通过后：等待 Gitee main 同步到本次提交 → 推送 deploy-<sha>-<run> 标签到 Gitee
   └─ GitHub → Gitee 镜像同步（自动）
-        └─ Gitee Go .workflow/deploy.yml（push main 或 deploy-* 标签自动触发，blocking 串行）
+        └─ Gitee Go .workflow/deploy.yml（实际由 GitHub Action 推送的 deploy-* 标签触发；镜像同步本身不产生 push 事件）
               └─ shell@agent（主机组 nongyu-prod = 生产服务器）
                    安装/使用服务器上的 Go 1.26（/usr/local/go）
                    git clone Gitee main 源码到 /opt/nongyu/src
@@ -69,7 +70,8 @@ Gitee Go 的主机 agent 在境内服务器上执行，不存在这条路由问�
 - 私有 registry 是 HTTP + basic auth，`build@docker` 推送 HTTP registry 需要额外 insecure 配置；
 - 服务器已安装 Go 1.26.0（`/usr/local/go`）且本来就有运行镜像所需的 distroless 文件系统，
   服务器本地 `docker build` 不需要联网拉任何镜像，链路最短、最可控；
-- 代价是构建会占用生产服务器 CPU/内存，因此流水线设为 `blocking: true`（同一时刻只跑一条）。
+- 代价是构建会占用生产服务器 CPU/内存，因此单条流水线内用 `blocking: true` 串行，
+  跨流水线（部署/客户端发布）再用服务器级 `flock` 互斥。
 
 > 当前 Gitee 仓库是公开仓库，所以流水线里 `git clone` 不需要凭据；如果以后改为私有仓库，
 > 需要在 Gitee Go 里配置凭据或改用部署公钥，不能再用匿名 clone。
@@ -169,7 +171,7 @@ systemctl is-active gitee-go-runner.service
 
 ### 4. 首次验证
 
-1. 手动在 Gitee Go 点一次「执行流水线」，确认 build、deploy 两个阶段都绿，
+1. 手动在 Gitee Go 点一次「执行流水线」，确认流水线成功（当前只有一个 `deploy` stage / `shell@agent` 步骤），
    服务器 `/healthz` 返回 200。
 2. 再向 GitHub `main` 推一个测试提交，确认：
    - GitHub Actions CI 正常跑；
@@ -188,9 +190,9 @@ git push origin main
 ```
 
 - GitHub Actions 跑 `make check` 做编译/错误验证；
-- Gitee Go 自动在境内云端再跑一遍 `gofmt` / `go vet` / `go test`（部署门禁），
-  通过后编译二进制并下发到服务器；
-- 服务器本地构建 `nongyu-backend:<commit>`，重建 `server` 容器并探活，失败自动回滚。
+- 通过后 GitHub Actions 等待 Gitee 镜像同步，再推 `deploy-<sha>-<run>` 标签；
+- Gitee Go 在服务器侧只做 `go build`（**不再在 Gitee 云端跑 gofmt/vet/test**），然后本地构建镜像、重建 `server` 容器并探活，失败自动回滚；
+- `server` 启动时会自动执行 `migrations/*.sql`（按文件名升序重放，全部 `IF NOT EXISTS` 幂等）；部署即会落迁移，GitHub Actions CI 不连接生产数据库。
 
 > 客户端版本同步见文末「客户端自动发布」：推送客户端 `v<versionName>` 标签即自动登记整包并生成增量补丁；
 > 只有客户端仓库还没加 workflow 或流水线失败时才需要按旧流程手工补录。
@@ -211,15 +213,17 @@ git push origin main
   docker tag <旧镜像ID> nongyu-backend:latest
   docker compose -f /opt/nongyu/docker-compose.prod.yml up -d --no-deps --force-recreate server
   ```
-- 制品下载/解压目录在服务器 `~/gitee_go/deploy`（agent 用户的家目录下）。
+- 源码克隆/构建目录在服务器 `/opt/nongyu/src`（由流水线每次 `git clone --depth 1 --branch main` 覆盖）；
+  客户端发布临时目录是 `/opt/nongyu/client-release-assets`，APK 缓存是 `/opt/nongyu/apk-cache`。
 - 旧镜像会累积，定期清理不再需要的 `nongyu-backend:<旧sha>`（至少保留当前和上一个回滚点）。
 
 ## 服务器现状（103.236.88.53）
 
-- `/opt/nongyu/`：`.env`（600）、`docker-compose.prod.yml`、`deploy.sh`、`setup-registry.sh`
+- `/opt/nongyu/`：`.env`（600）、`docker-compose.prod.yml`、`src/`（流水线源码克隆）、`apk-cache/`（客户端旧版 APK 缓存）、`client-release-assets/`（客户端发布临时目录）
 - `/var/lib/nongyu/{postgres,redis,minio,registry}`：持久化数据
-- 私有 registry：`nongyu-registry` 容器，监听 `5000`，basic auth（bcrypt）（备用流程仍在使用）
+- 私有 registry：`nongyu-registry` 容器，监听 `5000`，basic auth（bcrypt）（备用流程保留）
 - 四个容器 `nongyu-{postgres,redis,minio,server}` 均 healthy，`/healthz` 正常
+- `/usr/local/bin/{hdiffz,hpatchz}`（客户端增量补丁）；Gitee Go agent 由 systemd 常驻
 
 ## 服务器初始化（已完成，仅备查）
 
@@ -264,7 +268,7 @@ docker exec -e MC_HOST_local="http://nongyu:<pass>@nongyu-minio:9000" nongyu-min
    （配置文件实际在 `~/.docker/daemon.json`，改后需重启 Docker Desktop。）
 2. 一条命令（凭据不落盘）：
    ```bash
-   REGISTRY=103.236.88.53:<NAT端口> \
+   REGISTRY=103.236.88.53:61971 \
    REG_USER=nongyu REG_PASS='<密码>' \
    SSH_HOST=103.236.88.53 SSH_PORT=44400 SSH_USER=root \
    bash deploy/push.sh
@@ -332,7 +336,8 @@ docker exec -e MC_HOST_local="http://nongyu:<pass>@nongyu-minio:9000" nongyu-min
 - `release-assets` 分支每次 force-push 覆盖，只保留最新发布物；
 - 同一 `versionCode` 已登记时整包上传返回 409 会跳过，补丁也按 409 幂等跳过，可安全重跑；
 - 增量补丁是**直达最新版**：客户端传 `currentVersionCode`，服务端回最近 K 个版本的补丁信息，
-  客户端先下补丁用 `libhpatchz.so` 合成并校验整包 sha256，失败自动降级全量包。
+  客户端先下补丁用 `libhpatchz.so` 合成并校验整包 sha256，失败自动降级全量包；
+- 服务端发布脚本会通过 `docker exec nongyu-postgres psql` 执行少量 DML（临时 admin 会话、查发布/补丁表），用完删除会话；不执行建表迁移。
 
 ### 旧手工补录流程（仅兜底）
 
@@ -376,6 +381,5 @@ curl -sS -X POST "http://103.236.88.53:57979/admin/releases" \
 - admin 令牌：用管理员账号走 `POST /identity/login/admin`，或由已有 admin 会话签发。
   **令牌不要写进仓库或脚本**。
 
-当前测试版全部版本（0.0.1test~0.0.21test、0.0.38test~0.0.52test、0.0.55test~0.0.78test、
-0.0.79test）均已在 2026-12-17 补齐；旧版本 `v0.1.2test~v0.1.6test` 已重排为
-`v0.0.15test~v0.0.19test`（见 GitHub Releases）。
+当前客户端新版本已由 `v<versionName>` 标签自动登记；历史版本以 `gh release list -R NongyuSystem/nongyu-app-plus`
+与服务器 `app_releases` 实际记录比对为准，不再维护手工版本清单。

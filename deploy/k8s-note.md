@@ -66,8 +66,8 @@ envFrom:
       name: nongyu-backend-plus-config
 ```
 
-非密钥项（`ADDR` / `RATE_LIMIT_PER_MINUTE` / `HTTP_*` / `CACHE_*`）放 ConfigMap。
-完整清单见仓库根的 `.env.example`（37 个变量，逐条标了默认值与不配的后果）。
+非密钥项（`ADDR` / `LOG_LEVEL` / `RATE_LIMIT_PER_MINUTE` / `HTTP_*` / `CACHE_*` / `OUTBOUND_*` 等）放 ConfigMap。
+完整清单见仓库根的 `.env.example`（53 个变量，逐条标了默认值与不配的后果）。
 
 ## 生产必配项（否则拒绝启动）
 

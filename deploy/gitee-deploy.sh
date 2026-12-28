@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Gitee Go 流水线在服务器上的部署脚本（由 .workflow/deploy.yml 的 deploy@agent 调用）。
+# Gitee Go 流水线在服务器上的部署脚本（由 .workflow/deploy.yml 的 shell@agent 调用）。
 #
 # 用法：
-#   bash gitee-deploy.sh <制品解压目录> [commit sha]
+#   bash gitee-deploy.sh <源码目录> [commit sha] [compose 目录，默认 /opt/nongyu]
 #
 # 说明：
-#   - commit sha 缺省时从制品里的 commit.txt 读取（build 阶段写入）；
+#   - 源码目录由 .workflow/deploy.yml 克隆到 /opt/nongyu/src，里面已有 bin/server 与 Dockerfile.bin；
+#   - commit sha 缺省时先读源码目录的 git HEAD（没有 git 再尝试 commit.txt，最后用 manual-时间戳）；
 #   - 服务器本地构建新镜像，不依赖私有 registry，也不从外部拉基础镜像；
 #   - 先记录当前运行容器的镜像 ID 作为回滚点，探活失败自动回滚。
 #
@@ -14,38 +15,43 @@
 #   - 本地已有基镜像 gcr.io/distroless/static-debian12:nonroot
 #     （当前线上 nongyu-backend 镜像即基于它，通常已在本地）；
 #   - /opt/nongyu/.env 存在（生产配置，不入库）；
-#   - /opt/nongyu/docker-compose.prod.yml 存在（制品里带了同名文件时会自动更新并备份旧文件）。
+#   - /opt/nongyu/docker-compose.prod.yml 存在（源码目录里带了同名文件时会自动更新并备份旧文件）。
 #
 # 幂等：可重复执行；首次部署（没有旧容器）失败时直接报错退出。
 set -Eeuo pipefail
 
-ARTIFACT_DIR="${1:?需要制品解压目录}"
+SRC_DIR="${1:?需要源码目录}"
 SHA="${2:-}"
 COMPOSE_DIR="${3:-/opt/nongyu}"
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
-# 制品目录可能是 Gitee Go 解压后的嵌套结构，统一用 find 定位。
-SERVER_BIN="$(find "$ARTIFACT_DIR" -type f -name server | head -n 1 || true)"
-DOCKERFILE="$(find "$ARTIFACT_DIR" -type f -name Dockerfile.bin | head -n 1 || true)"
+# 源码目录里找编译产物与 Dockerfile；保持 find 以兼容旧的制品嵌套目录。
+SERVER_BIN="$(find "$SRC_DIR" -type f -name server | head -n 1 || true)"
+DOCKERFILE="$(find "$SRC_DIR" -type f -name Dockerfile.bin | head -n 1 || true)"
 if [ -z "$SERVER_BIN" ] || [ -z "$DOCKERFILE" ]; then
-  echo "[deploy] 制品里找不到 server 或 Dockerfile.bin：$ARTIFACT_DIR" >&2
-  find "$ARTIFACT_DIR" -maxdepth 4 -type f | sort >&2 || true
+  echo "[deploy] 源码目录里找不到 server 或 Dockerfile.bin：$SRC_DIR" >&2
+  find "$SRC_DIR" -maxdepth 4 -type f | sort >&2 || true
   exit 1
 fi
 
 if [ -z "$SHA" ]; then
-  COMMIT_FILE="$(find "$ARTIFACT_DIR" -type f -name commit.txt | head -n 1 || true)"
-  if [ -n "$COMMIT_FILE" ]; then
-    SHA="$(tr -d '\r\n' < "$COMMIT_FILE")"
+  if [ -d "$SRC_DIR/.git" ]; then
+    SHA="$(git -C "$SRC_DIR" rev-parse --short=12 HEAD 2>/dev/null || true)"
+  fi
+  if [ -z "$SHA" ]; then
+    COMMIT_FILE="$(find "$SRC_DIR" -type f -name commit.txt | head -n 1 || true)"
+    if [ -n "$COMMIT_FILE" ]; then
+      SHA="$(tr -d '\r\n' < "$COMMIT_FILE")"
+    fi
   fi
 fi
 SHA="${SHA:-manual-$(date +%Y%m%d%H%M%S)}"
 
-# 制品里可能带 compose 文件；等新镜像构建成功后再同步，避免构建失败却改了线上 compose。
-ARTIFACT_COMPOSE="$(find "$ARTIFACT_DIR" -type f -name docker-compose.prod.yml | head -n 1 || true)"
+# 源码目录里可能带 compose 文件；等新镜像构建成功后再同步，避免构建失败却改了线上 compose。
+REPO_COMPOSE="$(find "$SRC_DIR" -type f -name docker-compose.prod.yml | head -n 1 || true)"
 
-if [ -z "$ARTIFACT_COMPOSE" ] && [ ! -f "$COMPOSE_DIR/docker-compose.prod.yml" ]; then
+if [ -z "$REPO_COMPOSE" ] && [ ! -f "$COMPOSE_DIR/docker-compose.prod.yml" ]; then
   echo "[deploy] 缺少 $COMPOSE_DIR/docker-compose.prod.yml" >&2
   exit 1
 fi
@@ -78,14 +84,14 @@ echo "[deploy] 构建镜像 ${NEW_IMAGE} ..."
 docker build -f "$WORK/Dockerfile.bin" -t "$NEW_IMAGE" "$WORK"
 
 # 镜像构建成功后再同步 compose；旧文件先备份。
-if [ -n "$ARTIFACT_COMPOSE" ]; then
+if [ -n "$REPO_COMPOSE" ]; then
   if [ ! -f "$COMPOSE_DIR/docker-compose.prod.yml" ]; then
-    cp "$ARTIFACT_COMPOSE" "$COMPOSE_DIR/docker-compose.prod.yml"
+    cp "$REPO_COMPOSE" "$COMPOSE_DIR/docker-compose.prod.yml"
     echo "[deploy] 已写入 docker-compose.prod.yml"
-  elif ! cmp -s "$ARTIFACT_COMPOSE" "$COMPOSE_DIR/docker-compose.prod.yml"; then
+  elif ! cmp -s "$REPO_COMPOSE" "$COMPOSE_DIR/docker-compose.prod.yml"; then
     cp -p "$COMPOSE_DIR/docker-compose.prod.yml" \
       "$COMPOSE_DIR/docker-compose.prod.yml.bak-$(date +%Y%m%d%H%M%S)"
-    cp "$ARTIFACT_COMPOSE" "$COMPOSE_DIR/docker-compose.prod.yml"
+    cp "$REPO_COMPOSE" "$COMPOSE_DIR/docker-compose.prod.yml"
     echo "[deploy] 已更新 docker-compose.prod.yml（旧文件已备份）"
   fi
 fi

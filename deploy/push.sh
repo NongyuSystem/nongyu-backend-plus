@@ -21,7 +21,7 @@
 #      改后重启 Docker Desktop。
 #
 # 步骤：编译静态二进制 → 用 Dockerfile.bin 打包 → push 到 registry
-#       → SSH 到服务器 pull + 标 latest + 重建 server + 探活（失败回滚由 deploy.sh 负责）。
+#       → SSH 到服务器 pull + 标 latest + 重建 server + 探活（脚本内失败自动回滚）。
 set -Eeuo pipefail
 
 REGISTRY="${REGISTRY:?需要 REGISTRY（host:port，NAT 后的地址）}"
