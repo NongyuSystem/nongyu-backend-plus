@@ -26,6 +26,7 @@ import (
 	"nongyu-backend-plus/internal/platform"
 	"nongyu-backend-plus/internal/platform/mail"
 	"nongyu-backend-plus/internal/school/schoolauth"
+	"nongyu-backend-plus/internal/server"
 )
 
 // identityDeps 是装配第三阶段的产物：身份域全部可注入件。
@@ -225,7 +226,16 @@ func buildIdentityDeps(cfg config.Config, infra infraDeps, httpStack *httpStack,
 	}
 
 	// 认证与限流中间件必须在这里挂：它要 identityStore，而路由注册在更后面。
-	httpStack.installAuthAndRateLimitWithCache(cfg, identityStore, d.sessionCache, infra.clock, logger)
+	//
+	// 显式做一次 nil 判断再转接口：d.sessionCache 是具体指针类型，直接传给
+	// server.SessionCache 接口会得到「非 nil 接口包 nil 指针」，使
+	// `if sessionCache != nil` 判真，从而在未配 Redis 的本地环境下每次带令牌
+	// 请求都在 CachedSession 里空指针 panic（500）。
+	var authSessionCache server.SessionCache
+	if d.sessionCache != nil {
+		authSessionCache = d.sessionCache
+	}
+	httpStack.installAuthAndRateLimitWithCache(cfg, identityStore, authSessionCache, infra.clock, logger)
 
 	return d, nil
 }
