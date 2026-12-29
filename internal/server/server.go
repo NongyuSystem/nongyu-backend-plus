@@ -28,8 +28,8 @@ import (
 func New(trustedProxies ...string) *gin.Engine {
 	r := gin.New()
 	applyTrustedProxies(r, trustedProxies)
-	// 恢复 panic + 结构化日志，是一切后续中间件的基础。
-	r.Use(gin.Recovery(), gin.Logger())
+	// 恢复 panic + 结构化日志 + JSON/文本 gzip 压缩（自动跳过 WS 升级与二进制下载）。
+	r.Use(gin.Recovery(), gin.Logger(), GzipMiddleware())
 
 	r.GET("/healthz", healthz)
 	return r

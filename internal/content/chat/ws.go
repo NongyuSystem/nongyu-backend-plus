@@ -68,7 +68,9 @@ func wsHandler(svc *Service, hub *Hub, userIDOf UserIDFunc) gin.HandlerFunc {
 			rw = u.Unwrap()
 		}
 		ws, err := websocket.Accept(rw, c.Request, &websocket.AcceptOptions{
-			InsecureSkipVerify: false,
+			InsecureSkipVerify:   false,
+			CompressionMode:      websocket.CompressionContextTakeover,
+			CompressionThreshold: 256,
 		})
 		if err != nil {
 			slog.Warn("WebSocket 握手失败", "userId", me, "err", err)
