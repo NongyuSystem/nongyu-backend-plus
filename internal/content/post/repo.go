@@ -156,6 +156,10 @@ type Repo interface {
 	// ListMyComments 分页列出 currentUser 发表且未软删的评论，只取关联帖子未软删的行。
 	// 同时现算每条评论的评论点赞数与「我是否赞过」，排序按 (published_at DESC, id DESC)。
 	ListMyComments(ctx context.Context, authorID int64, after InteractionCursor, limit int) ([]MyCommentRow, error)
+
+	// AddReport 记录一条用户举报（帖子或评论）。
+	// 同一举报人对同一靶子（targetType + targetID）已举报过时返回 created=false（幂等 no-op）。
+	AddReport(ctx context.Context, r *Report) (created bool, err error)
 }
 
 // PageCursor 是帖子列表的游标。

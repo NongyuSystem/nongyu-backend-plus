@@ -888,7 +888,8 @@ func (s *Service) react(ctx context.Context, actorID int64, targetType string, t
 			s.afterPostMetricsChanged(ctx, targetID)
 		}
 		// 只在「首次真正建立」时触发通知：重复点赞（幂等 no-op）不该再打扰帖主。
-		// 收藏不产生通知（决策-通知派生规则.md Q1 的 5 个触发点不含收藏）。
+		// 收藏不产生通知（决策-通知派生规则.md Q1 的既有 5 个触发点不含收藏；
+		// 2026-12-30 新增的举报通知同样不涉及收藏）。
 		if created && rt == ReactionLike {
 			ev := Actor{ActorID: actorID}
 			switch tt {

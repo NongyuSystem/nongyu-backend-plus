@@ -1213,6 +1213,34 @@ func (r *PostPGRepo) ListMyComments(ctx context.Context, authorID int64, after p
 	return out, rows.Err()
 }
 
+// AddReport 实现 post.Repo：记录一条用户举报。
+// 依赖唯一约束 uq_post_reports_target_reporter 做幂等：同一举报人对同一靶子
+// 重复提交时 ON CONFLICT DO NOTHING 拿不到 RETURNING 行，返回 created=false。
+func (r *PostPGRepo) AddReport(ctx context.Context, rep *post.Report) (bool, error) {
+	createdAt := rep.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = r.nowFn()
+	}
+	var id int64
+	err := r.pool.QueryRow(ctx, `
+		INSERT INTO post_reports (target_type, target_id, post_id, reporter_id, reason, note, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)
+		ON CONFLICT (target_type, target_id, reporter_id) DO NOTHING
+		RETURNING id`,
+		string(rep.TargetType), rep.TargetID, rep.PostID, rep.ReporterID,
+		rep.Reason, rep.Note, createdAt,
+	).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	rep.ID = id
+	rep.CreatedAt = createdAt
+	return true, nil
+}
+
 // statusOrDefault 把空状态补成 published。
 //
 // 为什么需要：Status 是后加字段，既有代码路径（测试、导入脚本）可能不设它。

@@ -23,6 +23,8 @@ type Actor struct {
 	//   "like:post"     → 帖子被点赞
 	//   "like:comment"  → 留言被点赞
 	//   "reply:comment" → 留言被回复（无嵌套模型下表现为「同帖再来一条留言」）
+	//   "report:post"   → 帖子被举报
+	//   "report:comment"→ 评论被举报
 	Action string
 	// ActorID 是触发动作的人；编排层据此过滤「发给自己」。
 	ActorID int64

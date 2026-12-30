@@ -66,6 +66,9 @@ func RegisterSession(r gin.IRouter, svc *Service, userIDOf UserIDFunc) {
 	r.DELETE("/posts/:id/replies/:replyId/like", reactCommentHandler(svc, userIDOf, false))
 	// 删评论：嵌套资源，父帖 id 必填（防止跨帖删别人的评论）。
 	r.DELETE("/posts/:id/replies/:replyId", deleteReplyHandler(svc, userIDOf))
+	// 用户举报：帖子与评论分成两个端点；评论端点同样校验父帖归属。
+	r.POST("/posts/:id/report", reportPostHandler(svc, userIDOf))
+	r.POST("/posts/:id/replies/:replyId/report", reportCommentHandler(svc, userIDOf))
 	r.PATCH("/posts/:id", patchHandler(svc, userIDOf))
 	r.DELETE("/posts/:id", deleteHandler(svc, userIDOf))
 }

@@ -99,11 +99,17 @@ func currentUserIDOf(c *gin.Context) (int64, bool) {
 
 // postNotifyAdapter 把帖子域的动作事实翻译成编排层事件。
 //
-// 收件人计算规则（#49 Q11 的 4 个触发点）：
+// 收件人计算规则（#49 Q11 的 4 个触发点 + 举报通知）：
 //   - reply        → 帖主
 //   - like:post    → 帖主
 //   - like:comment → 留言作者
 //   - reply:comment→ 留言作者（无嵌套模型下仍以「被回复的那条留言作者」为准）
+//   - report:post  → 帖主
+//   - report:comment → 评论作者
+//
+// 举报通知只带被举报内容本身的快照（标题/正文），**绝不包含举报人身份或
+// 举报理由/补充说明**——那些只留在 post_reports 供后续管理端审核，
+// 避免举报变成对被举报者的骚扰通道。
 type postNotifyAdapter struct {
 	posts  *post.Service
 	notify *notify.Notifier
@@ -166,6 +172,26 @@ func (a postNotifyAdapter) Handle(ctx context.Context, ev post.Actor) {
 		title = "你的留言有了新回复"
 		body = r.Body
 		sourceID = "reply:comment:" + strconv.FormatInt(ev.ReplyID, 10)
+
+	case "report:post":
+		p, err := a.posts.FindPost(ctx, ev.PostID)
+		if err != nil {
+			return
+		}
+		recipient = p.AuthorID
+		title = "你的帖子被举报了"
+		body = p.Title
+		sourceID = "report:post:" + strconv.FormatInt(ev.PostID, 10)
+
+	case "report:comment":
+		r, err := a.posts.FindReply(ctx, ev.ReplyID)
+		if err != nil {
+			return
+		}
+		recipient = r.AuthorID
+		title = "你的评论被举报了"
+		body = r.Body
+		sourceID = "report:comment:" + strconv.FormatInt(ev.ReplyID, 10)
 
 	default:
 		return

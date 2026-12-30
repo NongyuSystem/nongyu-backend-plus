@@ -25,9 +25,11 @@ type PostMemoryRepo struct {
 	posts       map[int64]*post.Post
 	replies     map[int64]*post.Reply
 	reaction    map[string]*post.Reaction
+	reports     map[string]*post.Report
 	seqPost     int64
 	seqReply    int64
 	seqReaction int64
+	seqReport   int64
 	nowFn       func() time.Time
 }
 
@@ -40,8 +42,15 @@ func NewPostMemoryRepo(nowFn func() time.Time) *PostMemoryRepo {
 		posts:    map[int64]*post.Post{},
 		replies:  map[int64]*post.Reply{},
 		reaction: map[string]*post.Reaction{},
+		reports:  map[string]*post.Report{},
 		nowFn:    nowFn,
 	}
+}
+
+// reportKey 是举报唯一键：同一举报人 + 同一靶子类型 + 同一靶子 id 只允许一条。
+// 与 PG 的 uq_post_reports_target_reporter 唯一约束一一对应。
+func reportKey(tt post.TargetType, targetID, reporterID int64) string {
+	return string(tt) + "\x00" + itoa64(targetID) + "\x00" + itoa64(reporterID)
 }
 
 // reactionKey 是反应唯一键：同一用户 + 同一靶子 + 同一种反应。
@@ -860,6 +869,28 @@ func (r *PostMemoryRepo) ListMyComments(_ context.Context, authorID int64, after
 		rows = rows[:limit]
 	}
 	return rows, nil
+}
+
+// AddReport 实现 post.Repo：记录一条用户举报。
+// 同一举报人对同一靶子重复举报时返回 created=false（幂等 no-op），
+// 与 PG 的唯一约束 (target_type, target_id, reporter_id) 保持同一语义。
+func (r *PostMemoryRepo) AddReport(_ context.Context, rep *post.Report) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := reportKey(rep.TargetType, rep.TargetID, rep.ReporterID)
+	if _, ok := r.reports[key]; ok {
+		return false, nil
+	}
+	r.seqReport++
+	cp := *rep
+	cp.ID = r.seqReport
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = r.nowFn()
+	}
+	r.reports[key] = &cp
+	rep.ID = cp.ID
+	rep.CreatedAt = cp.CreatedAt
+	return true, nil
 }
 
 // ---------- 深拷贝 ----------

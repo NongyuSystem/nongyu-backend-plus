@@ -1017,3 +1017,59 @@ func TestPostPGRepo_MyInteractions(t *testing.T) {
 		t.Fatalf("comments page2 不符：%+v err=%v", cp2, err)
 	}
 }
+
+// TestPostPGRepo_AddReportIdempotent 覆盖举报落库的 PG 语义：
+// 同一举报人对同一靶子重复提交只留一行并返回 created=false；
+// 不同举报人可分别上报；举报理由/说明原样保存。
+func TestPostPGRepo_AddReportIdempotent(t *testing.T) {
+	pool := newPostTrackPool(t)
+	repo := store.NewPostPGRepo(pool, pgTestClock(pgTestBaseTime))
+	ctx := context.Background()
+
+	p := mustPgPost(t, repo, post.BoardFeedback, "被举报的帖子", 7)
+	rep := &post.Report{
+		TargetType: post.TargetPost, TargetID: p.ID, PostID: p.ID,
+		ReporterID: 9, Reason: "垃圾广告", Note: "补充说明",
+	}
+	created, err := repo.AddReport(ctx, rep)
+	if err != nil || !created || rep.ID <= 0 {
+		t.Fatalf("首次举报应成功：created=%v id=%d err=%v", created, rep.ID, err)
+	}
+
+	dup := &post.Report{
+		TargetType: post.TargetPost, TargetID: p.ID, PostID: p.ID,
+		ReporterID: 9, Reason: "垃圾广告", Note: "改一下理由",
+	}
+	created, err = repo.AddReport(ctx, dup)
+	if err != nil || created || dup.ID != 0 {
+		t.Fatalf("重复举报应幂等且不回填 ID：created=%v id=%d err=%v", created, dup.ID, err)
+	}
+
+	other := &post.Report{
+		TargetType: post.TargetPost, TargetID: p.ID, PostID: p.ID,
+		ReporterID: 10, Reason: "其他违规",
+	}
+	created, err = repo.AddReport(ctx, other)
+	if err != nil || !created {
+		t.Fatalf("另一位举报人应可提交：created=%v err=%v", created, err)
+	}
+
+	var count int
+	var reason, note string
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM post_reports WHERE target_type='post' AND target_id=$1`, p.ID,
+	).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("应为 2 条举报记录，实际 %d", count)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT reason, note FROM post_reports WHERE reporter_id=9 AND target_id=$1`, p.ID,
+	).Scan(&reason, &note); err != nil {
+		t.Fatal(err)
+	}
+	if reason != "垃圾广告" || note != "补充说明" {
+		t.Fatalf("举报内容不符：reason=%q note=%q", reason, note)
+	}
+}

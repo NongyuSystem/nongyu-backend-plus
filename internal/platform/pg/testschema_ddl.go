@@ -248,6 +248,17 @@ func identityDDLStatements() []string {
 			user_id     bigint NOT NULL,
 			created_at  timestamptz NOT NULL DEFAULT now()
 		)`,
+		`CREATE TABLE IF NOT EXISTS post_reports (
+			id          bigserial   PRIMARY KEY,
+			target_type text        NOT NULL CHECK (target_type IN ('post', 'comment')),
+			target_id   bigint      NOT NULL,
+			post_id     bigint      NOT NULL,
+			reporter_id bigint      NOT NULL,
+			reason      text        NOT NULL,
+			note        text        NOT NULL DEFAULT '',
+			created_at  timestamptz NOT NULL DEFAULT now(),
+			CONSTRAINT uq_post_reports_target_reporter UNIQUE (target_type, target_id, reporter_id)
+		)`,
 		`CREATE TABLE IF NOT EXISTS messages (
 			id               bigserial   PRIMARY KEY,
 			recipient_id     bigint      NOT NULL,

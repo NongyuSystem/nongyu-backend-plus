@@ -46,6 +46,7 @@ var migrationTables = []string{
 	"messages",
 	"post_reactions",
 	"post_replies",
+	"post_reports",
 	"posts",
 	"sessions",
 	// 0007_skins.sql：皮肤包元数据 + 全局单指针
