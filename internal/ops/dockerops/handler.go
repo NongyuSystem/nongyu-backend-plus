@@ -9,6 +9,8 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -23,6 +25,7 @@ type AuditFunc func(ctx context.Context, action, result string)
 //
 //	GET  /admin/ops/containers            本 compose 容器状态
 //	GET  /admin/ops/containers/:name/logs 容器尾部日志（白名单限制）
+//	GET  /admin/ops/logs                  统一日志查询（跨容器过滤，只读）
 //	POST /admin/ops/containers/server/restart  重启 server（唯一写操作）
 func Register(r gin.IRouter, client *Client, audit AuditFunc) {
 	if client == nil {
@@ -30,6 +33,7 @@ func Register(r gin.IRouter, client *Client, audit AuditFunc) {
 	}
 	r.GET("/admin/ops/containers", listHandler(client))
 	r.GET("/admin/ops/containers/:name/logs", logsHandler(client))
+	r.GET("/admin/ops/logs", unifiedLogsHandler(client))
 	r.POST("/admin/ops/containers/server/restart", restartHandler(client, audit))
 }
 
@@ -67,6 +71,64 @@ func logsHandler(c *Client) gin.HandlerFunc {
 			return
 		}
 		ctx.JSON(http.StatusOK, gin.H{"name": name, "logs": text})
+	}
+}
+
+// unifiedLogsHandler 是统一日志查询入口。
+//
+//	GET /admin/ops/logs?container=nongyu-server&tail=200&limit=200&since=...&until=...&keyword=...&level=...
+//
+// container 可省略（查全部白名单容器）或传白名单内的容器名；只回日志行与来源容器名，
+// 绝不回显宿主机路径 / 非白名单容器名。
+func unifiedLogsHandler(c *Client) gin.HandlerFunc {
+	return func(ctx *gin.Context) {
+		q := LogQuery{Keyword: ctx.Query("keyword"), Level: ctx.Query("level")}
+		if raw := ctx.Query("container"); raw != "" {
+			for _, name := range strings.Split(raw, ",") {
+				name = strings.TrimSpace(name)
+				if !IsManaged(name) {
+					apperr.WriteGin(ctx, apperr.Errorf(apperr.CodeNotFound, "容器不在管理范围内"))
+					return
+				}
+				q.Containers = append(q.Containers, name)
+			}
+		}
+		for _, field := range []struct {
+			key string
+			dst *int
+		}{
+			{"tail", &q.Tail}, {"limit", &q.Limit},
+		} {
+			if raw := ctx.Query(field.key); raw != "" {
+				v, err := strconv.Atoi(raw)
+				if err != nil || v <= 0 || v > 1000 {
+					apperr.WriteGin(ctx, apperr.Errorf(apperr.CodeValidationFailed, "%s 不合法（1..1000）", field.key))
+					return
+				}
+				*field.dst = v
+			}
+		}
+		for _, field := range []struct {
+			key string
+			dst *time.Time
+		}{
+			{"since", &q.Since}, {"until", &q.Until},
+		} {
+			if raw := ctx.Query(field.key); raw != "" {
+				t, err := time.Parse(time.RFC3339, raw)
+				if err != nil {
+					apperr.WriteGin(ctx, apperr.Errorf(apperr.CodeValidationFailed, "%s 需为 RFC3339 时间", field.key))
+					return
+				}
+				*field.dst = t
+			}
+		}
+		items, truncated, err := c.LogsQuery(ctx.Request.Context(), q)
+		if err != nil {
+			apperr.WriteGin(ctx, err)
+			return
+		}
+		ctx.JSON(http.StatusOK, gin.H{"items": items, "truncated": truncated})
 	}
 }
 

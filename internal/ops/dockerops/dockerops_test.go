@@ -11,6 +11,7 @@ package dockerops
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -104,4 +105,65 @@ func TestRestartServer_ClampsWait(t *testing.T) {
 	c := New("")
 	_ = c.RestartServer(context.Background(), 999)
 	_ = c.RestartServer(context.Background(), -1)
+}
+
+// roundTripFunc 用假 Docker Engine API 响应验证统一日志的筛选行为。
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func frameLine(s string) []byte {
+	b := make([]byte, 8+len(s))
+	b[0] = 1
+	b[4], b[5], b[6], b[7] = byte(len(s)>>24), byte(len(s)>>16), byte(len(s)>>8), byte(len(s))
+	copy(b[8:], s)
+	return b
+}
+
+func TestUnifiedLogs_FiltersAndWhitelist(t *testing.T) {
+	var gotQueries []string
+	c := &Client{http: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		gotQueries = append(gotQueries, r.URL.RequestURI())
+		body := string(frameLine(`{"level":"INFO","msg":"webvpn_cas ok"}`+"\n")) +
+			string(frameLine(`{"level":"ERROR","msg":"st_failed"}`+"\n"))
+		return &http.Response{
+			StatusCode: 200,
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})}}
+
+	// 关键字 + 级别筛选
+	items, truncated, err := c.LogsQuery(context.Background(), LogQuery{
+		Containers: []string{"nongyu-server"}, Tail: 50, Limit: 10,
+		Keyword: "st_failed", Level: "ERROR",
+	})
+	if err != nil || truncated || len(items) != 1 {
+		t.Fatalf("筛选结果不符：items=%v truncated=%v err=%v", items, truncated, err)
+	}
+	if items[0].Container != "nongyu-server" || !strings.Contains(items[0].Line, "st_failed") {
+		t.Fatalf("日志行不符：%+v", items[0])
+	}
+	if !strings.Contains(gotQueries[0], "tail=50") {
+		t.Fatalf("未传递 tail：%s", gotQueries[0])
+	}
+
+	// 白名单外容器：接口与 Client 双层拒绝
+	if _, _, err := c.LogsQuery(context.Background(), LogQuery{Containers: []string{"foreign"}}); err == nil {
+		t.Fatal("Client.LogsQuery 必须拒绝白名单外容器")
+	}
+	r := gin.New()
+	Register(r, c, nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/admin/ops/logs?container=foreign", nil))
+	if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "foreign") {
+		t.Fatalf("白名单外容器应 404 且不回显名称：%d %s", w.Code, w.Body.String())
+	}
+	// 非法参数
+	for _, p := range []string{"/admin/ops/logs?tail=0", "/admin/ops/logs?limit=1001", "/admin/ops/logs?since=bogus"} {
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s 应 400，实际 %d", p, w.Code)
+		}
+	}
 }

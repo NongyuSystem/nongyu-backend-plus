@@ -27,6 +27,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -179,6 +180,98 @@ func (c *Client) Logs(ctx context.Context, name string, tail int) (string, error
 		return "", err
 	}
 	return demuxFrames(raw), nil
+}
+
+// LogQuery 是「统一日志」的只读筛选条件。
+//
+// 服务器上的运行日志统一由 Docker json-file 驱动落在
+// /var/lib/docker/containers/<id>/<id>-json.log，通过 Docker Engine API
+// 的 /containers/{name}/logs 按同一口径读取；这里不新增任何日志写入。
+type LogQuery struct {
+	// Containers 是已通过 IsManaged 白名单校验的容器名；空表示全部受管理容器。
+	Containers []string
+	// Tail 是每个容器从尾部取的行数（1..1000），默认 200。
+	Tail int
+	// Since / Until 是可选时间窗（含边界），传给 Docker API 的 since/until 参数。
+	Since time.Time
+	Until time.Time
+	// Keyword 是大小写不敏感的子串筛选。
+	Keyword string
+	// Level 是可选级别筛选（INFO / WARN / ERROR / DEBUG，大小写不敏感）。
+	Level string
+	// Limit 是最终返回行数上限（1..1000），默认 200。
+	Limit int
+}
+
+// LogLine 是一行统一日志，带来源容器名。
+type LogLine struct {
+	Container string `json:"container"`
+	Line      string `json:"line"`
+}
+
+// LogsQuery 按条件读取统一日志。
+//
+// 白名单在入口与 Client.Logs 两处都校验（纵深防御）；返回 truncated=true
+// 表示有行被 Limit 截掉。keyword/level 在 Docker 的 tail 之后过滤，
+// 因此被筛掉的行不占最终 Limit，但受每个容器的 Tail 上限约束。
+func (c *Client) LogsQuery(ctx context.Context, q LogQuery) ([]LogLine, bool, error) {
+	tail := q.Tail
+	if tail <= 0 || tail > 1000 {
+		tail = 200
+	}
+	limit := q.Limit
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	names := q.Containers
+	if len(names) == 0 {
+		names = []string{
+			string(ContainerServer), string(ContainerPostgres),
+			string(ContainerRedis), string(ContainerMinIO),
+		}
+	}
+	for _, name := range names {
+		if !IsManaged(name) {
+			return nil, false, fmt.Errorf("dockerops: 容器 %q 不在管理白名单内", name)
+		}
+	}
+
+	keyword := strings.ToLower(q.Keyword)
+	level := strings.ToUpper(q.Level)
+	out := make([]LogLine, 0, limit)
+	for _, name := range names {
+		v := url.Values{}
+		v.Set("stdout", "1")
+		v.Set("stderr", "1")
+		v.Set("tail", strconv.Itoa(tail))
+		if !q.Since.IsZero() {
+			v.Set("since", strconv.FormatInt(q.Since.Unix(), 10))
+		}
+		if !q.Until.IsZero() {
+			v.Set("until", strconv.FormatInt(q.Until.Unix(), 10))
+		}
+		raw, err := c.doRaw(ctx, http.MethodGet, "/containers/"+url.PathEscape(name)+"/logs?"+v.Encode())
+		if err != nil {
+			return nil, false, err
+		}
+		for _, line := range strings.Split(strings.TrimRight(demuxFrames(raw), "\n"), "\n") {
+			if line == "" {
+				continue
+			}
+			if keyword != "" && !strings.Contains(strings.ToLower(line), keyword) {
+				continue
+			}
+			if level != "" && !strings.Contains(strings.ToUpper(line), level) {
+				continue
+			}
+			out = append(out, LogLine{Container: name, Line: line})
+		}
+	}
+	truncated := len(out) > limit
+	if truncated {
+		out = out[len(out)-limit:] // 保留最新若干行
+	}
+	return out, truncated, nil
 }
 
 // demuxFrames 解析 Docker 的 stdout/stderr 多路复用帧。
