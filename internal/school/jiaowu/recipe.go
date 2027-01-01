@@ -124,6 +124,46 @@ var pageRecipes = map[DataType]pageRecipe{
 		needs:    "课程编号（bh）、教师姓名（jshi，GBK 编码）、课程名（kc，GBK 编码）——取自评教列表页的『我要评教』链接",
 		basePath: "/xuesheng/pj/pj/baojia.asp",
 	},
+
+	// —— 选课 / 退课（2027-01-01 实测，见 docs/tech/实测-教务选退课页面契约.md）——
+	//
+	// 开课目录(预选)/分类页/课程列表：页面里的 kai / temp / bianhao 操作 token
+	// 每次请求都会变，因此这些类型 ttlNone、只给配方不回填（见 types.go 说明）。
+	DataTypeKaikeYuxuan: {
+		path:   "/xuesheng/gongxuan/gongxuan/kaike_yuxuan.asp?title_id1=1",
+		parser: "jiaowu-kaike-yuxuan-v1",
+	},
+	DataTypeKaikeCategories: {
+		path:   "/xuesheng/gongxuan/gongxuan/kai.asp?title_id1=2",
+		parser: "jiaowu-kaike-categories-v1",
+	},
+	DataTypeKaikeSelect: {
+		parser:   "jiaowu-kaike-select-v1",
+		needs:    "kai 与 temp（取自开课目录(选课)分类页每条链接）；可选 y（页码，从 1 起）与 p（每页条数，默认 20，实测 p=500 可一次取 500 条）",
+		basePath: "/xuesheng/gongxuan/gongxuan/kaike.asp?title_id1=2",
+	},
+	// 选课情况(退课)：回填 + 缓存（退课链接里的 id 是稳定的数字，不像选课 token 每次变）。
+	DataTypeXuanKeShow: {
+		path:   "/xuesheng/gongxuan/gongxuan/xuankeshow.asp?title_id1=3",
+		parser: "jiaowu-xuankeshow-v1",
+	},
+	// 退课申请一览表：回填 + 缓存。
+	DataTypeShenQingList: {
+		path:   "/xuesheng/gongxuan/gongxuan/shenqinglist.asp?title_id1=8",
+		parser: "jiaowu-shenqinglist-v1",
+	},
+	// 选课提交（写，不回填）：GET xuan_2018.asp?bianhao=<列表页行内【选课】链接的 bianhao>。
+	DataTypeXuanKe: {
+		parser:   "jiaowu-xuanke-v1",
+		needs:    "bianhao（开课目录(选课)课程列表行内【选课】链接的 bianhao 参数；每次列表请求都会变，必须用刚取到的页面里的值）",
+		basePath: "/xuesheng/gongxuan/gongxuan/xuan_2018.asp",
+	},
+	// 退课申请提交（写，不回填）：GET ce.asp?id=<选课情况(退课)行内退课链接的 id>。
+	DataTypeTuiKe: {
+		parser:   "jiaowu-tuike-v1",
+		needs:    "id（选课情况(退课)行内退课链接的 id 参数）",
+		basePath: "/xuesheng/gongxuan/gongxuan/ce.asp",
+	},
 }
 
 // recipeResult 是 recipeOf 的输出。

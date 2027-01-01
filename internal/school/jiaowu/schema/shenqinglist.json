@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "shenqinglist payload（退课申请一览表）",
+  "type": "object",
+  "required": ["payload", "schemaVersion"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "success": { "type": "boolean" },
+    "fetchedAt": { "type": "string" },
+    "payload": {
+      "type": "array",
+      "maxItems": 300,
+      "items": {
+        "type": "object",
+        "required": ["index"],
+        "properties": {
+          "index": { "type": "string", "pattern": "^[0-9]+$" },
+          "applicationNo": { "type": "string" },
+          "studentId": { "type": "string" },
+          "name": { "type": "string" },
+          "courseName": { "type": "string" },
+          "courseType": { "type": "string" },
+          "teacher": { "type": "string" },
+          "openCourseType": { "type": "string" },
+          "className": { "type": "string" },
+          "department": { "type": "string" },
+          "semester": { "type": "string" },
+          "applyTime": { "type": "string" },
+          "applyReason": { "type": "string" },
+          "teacherApproved": { "type": "string" },
+          "approver": { "type": "string" },
+          "approveTime": { "type": "string" },
+          "campus": { "type": "string" },
+          "dropMethod": { "type": "string" },
+          "cancelUrl": { "type": "string" }
+        }
+      }
+    }
+  }
+}

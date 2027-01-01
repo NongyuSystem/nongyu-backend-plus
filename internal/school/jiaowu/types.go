@@ -243,6 +243,24 @@ const (
 	// 且提交是**写操作**。两者的地址都由后端产出、由客户端自己发请求。
 	DataTypeEvaluation       DataType = "evaluation"       // 评教待评列表
 	DataTypeEvaluationSubmit DataType = "evaluationSubmit" // 评教提交地址（只给地址）
+
+	// —— 选课 / 退课（2027-01-01 实测抓取，见 docs/tech/实测-教务选退课页面契约.md）——
+	//
+	// 读：开课目录(预选)、开课目录(选课)分类页、开课目录(选课)课程列表、
+	//     选课情况(退课)、退课申请一览表；写：选课提交、退课申请提交。
+	//
+	// **选课/预选列表页里的操作 token（kai / temp / bianhao）每次请求都变**
+	// （2027-01-01 同一会话连取两次实测），所以开课目录(选课)/(预选) 只给配方、
+	// 不缓存也不回填：客户端取到列表后必须立刻用同一份页面里的 token 发起选课/预选，
+	// 拿缓存里的旧 token 去提交会 500。选课情况(退课) 的 id 与退课申请列表则稳定，
+	// 仍走「前端回填 + 缓存」。
+	DataTypeKaikeYuxuan     DataType = "kaikeYuxuan"     // 开课目录(预选)（只给配方）
+	DataTypeKaikeCategories DataType = "kaikeCategories" // 开课目录(选课) 分类页（只给配方）
+	DataTypeKaikeSelect     DataType = "kaikeSelect"     // 开课目录(选课) 课程列表（只给配方）
+	DataTypeXuanKeShow      DataType = "xuankeshow"      // 选课情况(退课)（回填 + 缓存）
+	DataTypeShenQingList    DataType = "shenqinglist"    // 退课申请一览表（回填 + 缓存）
+	DataTypeXuanKe          DataType = "xuanKe"          // 选课提交（写，只给配方）
+	DataTypeTuiKe           DataType = "tuiKe"           // 退课申请提交（写，只给配方）
 )
 
 // TTL 分组。取值依据 #32 决议：
@@ -313,6 +331,15 @@ var dataTypeSpecs = map[DataType]dataTypeSpec{
 
 	DataTypeEvaluation:       {ttl: ttlNone, shape: shapeObject},
 	DataTypeEvaluationSubmit: {ttl: ttlNone, shape: shapeObject},
+
+	// 选课 / 退课（2027-01-01 实测）
+	DataTypeKaikeYuxuan:     {ttl: ttlNone, shape: shapeWrapper},
+	DataTypeKaikeCategories: {ttl: ttlNone, shape: shapeWrapper},
+	DataTypeKaikeSelect:     {ttl: ttlNone, shape: shapeWrapper},
+	DataTypeXuanKeShow:      {ttl: ttlHighFrequency, shape: shapeArray},
+	DataTypeShenQingList:    {ttl: ttlHighFrequency, shape: shapeArray},
+	DataTypeXuanKe:          {ttl: ttlNone, shape: shapeObject},
+	DataTypeTuiKe:           {ttl: ttlNone, shape: shapeObject},
 }
 
 // ParseDataType 把外部字符串解析成受控的 DataType。
@@ -375,6 +402,9 @@ func KnownDataTypes() []DataType {
 		DataTypeRankAll, DataTypeRankFirstRequired,
 
 		DataTypeEvaluation, DataTypeEvaluationSubmit,
+
+		DataTypeKaikeYuxuan, DataTypeKaikeCategories, DataTypeKaikeSelect,
+		DataTypeXuanKeShow, DataTypeShenQingList, DataTypeXuanKe, DataTypeTuiKe,
 	}
 
 	seen := make(map[DataType]bool, len(dataTypeSpecs))

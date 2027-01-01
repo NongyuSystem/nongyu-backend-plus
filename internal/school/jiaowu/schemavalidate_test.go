@@ -96,6 +96,12 @@ var goodSamples = map[DataType]string{
 		"studentId":"202500002","name":"张XX","weightedScore":"84.62","majorRank":"174"}}`,
 	DataTypeRankFirstRequired: `{"schemaVersion":1,"payload":{
 		"studentId":"202500002","name":"张XX","weightedScore":"83.7","majorRank":"167","status":"在读"}}`,
+
+	// —— 选课 / 退课（2027-01-01 实测）——
+	DataTypeXuanKeShow: `{"schemaVersion":1,"payload":[
+		{"index":"1","selectNo":"0","courseName":"MATLAB程序设计","courseType":"专业方向课","credit":"2","dropId":"300539222","locked":"是"}]}`,
+	DataTypeShenQingList: `{"schemaVersion":1,"payload":[
+		{"index":"1","applicationNo":"123","courseName":"MATLAB程序设计","teacherApproved":"是"}]}`,
 }
 
 // TestValidate_AcceptsGoodSamples 验证每个**走缓存**的类型的最小合法体全部通过。
