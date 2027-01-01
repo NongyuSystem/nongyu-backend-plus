@@ -69,9 +69,14 @@ stages:
           fi
 
           # 从 Gitee 拉源码（仓库当前是公开仓库，无需凭据）。
+          #
+          # 强制 HTTP/1.1（2027-01-01 实测）：Gitee 对本机 IP 的 HTTP/2 git 请求回
+          # 401 Unauthorized（curl HTTP/1.1 200、git 默认 HTTP/2 401），导致 clone
+          # 报「could not read Username for 'https://gitee.com'」、部署在拉码一步失败。
+          # `-c http.version=HTTP/1.1` 后同一命令可正常 clone。
           SRC=/opt/nongyu/src
           rm -rf "$SRC"
-          git clone --depth 1 --branch main \
+          git -c http.version=HTTP/1.1 clone --depth 1 --branch main \
             https://gitee.com/drayee/nongyu-backend-plus.git "$SRC"
           cd "$SRC"
 
