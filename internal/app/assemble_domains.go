@@ -156,10 +156,12 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		repo := jiaowustore.NewFetchAccountPGRepo(pgPool, cfg.TicketKey, clock.Now)
 		jiaowuSvc.BindFetchAccountPool(repo)
 		fetchAccountAdmin = repo
+		jiaowuSvc.BindCatalogRepo(jiaowustore.NewCatalogPGRepo(pgPool))
 	} else {
 		repo := jiaowustore.NewFetchAccountMemoryRepo()
 		jiaowuSvc.BindFetchAccountPool(repo)
 		fetchAccountAdmin = repo
+		jiaowuSvc.BindCatalogRepo(jiaowustore.NewCatalogMemoryRepo())
 	}
 	if id.jwSrc != nil {
 		// 取数账号的 st 用整套 auth cookie 换，不进 TGTManager 的用户级保管。
@@ -177,6 +179,7 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		jiaowuSvc.BindJiaowuSTIssuer(bridge)
 	}
 	jiaowu.RegisterAccel(engine, jiaowuSvc)
+	jiaowu.RegisterCatalog(engine, jiaowuSvc)
 	// 回传缓存子域（#40/#41/#32/#34）：把缓存层与 schema 校验器注入教务子域，
 	// 再挂 GET/POST/DELETE /school/jiaowu/cache/:dataType。
 	//
@@ -1023,6 +1026,7 @@ func buildDomains(cfg config.Config, infra infraDeps, httpStack *httpStack, id i
 		apikey.RegisterAdmin(adminGroup, amapKeySvc)
 		// 教务公共服务取数账号 + 公共缓存失效（仅管理员）。
 		jiaowu.RegisterFetchAccountAdmin(adminGroup, fetchAccountAdmin, jiaowuSvc)
+		jiaowu.RegisterCatalogAdmin(adminGroup, jiaowuSvc)
 		// 二课公共缓存清理（仅管理员）：公共类是全校共享键，
 		// 普通端点拒绝失效，管理员主动清一次（改上游/换 schema 后立即生效）。
 		if secondclassSvc != nil {

@@ -69,6 +69,8 @@ type Service struct {
 	// semesterEnds 是稳定类缓存的学期末切换日（MM-DD），由 BindSemesterEndDates 注入。
 	// 为 nil 时稳定类不套用学期末失效，仍按 dataTypeSpec TTL（未绑定配置时的兼容行为）。
 	semesterEnds []semesterEnd
+	// catalog 是全校共享开课目录仓储（只存静态/快照字段，不存动态选课 token）。
+	catalog CatalogRepo
 }
 
 // New 构造 Service（#13 起保持的签名，装配层 app.New 一行无需改动）。
