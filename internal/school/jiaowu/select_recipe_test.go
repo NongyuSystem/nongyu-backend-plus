@@ -40,7 +40,7 @@ func TestSelectRecipes_DirectAndVPN(t *testing.T) {
 		DataTypeXueqiSwitch:    "https://jiaowu.sicau.edu.cn/jiaoshi/bangong/main/xqzt.asp?dizhi=&title_id1=0",
 		DataTypeXuanYuxuan:     "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/xuan_yuxuan.asp?title_id1=1",
 		DataTypeXuanYuxuanSave: "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/xuan_yuxuan_save.asp",
-		DataTypeTuiJiaoCai:     "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/xuankeshow.asp?title_id1=3",
+		DataTypeJiaoCai:        "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/xuankeshow.asp?title_id1=3",
 	}
 	for dt, want := range baseCases {
 		got := recipeOf(dt, AccessDirect)

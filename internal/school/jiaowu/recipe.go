@@ -199,14 +199,13 @@ var pageRecipes = map[DataType]pageRecipe{
 		needs:    "bianhao 与 lb（页面『已预选如下课程』里「点击确认选课」链接的整段 query，如 bianhao=<token>&lb=通识选修）",
 		basePath: "/xuesheng/gongxuan/gongxuan/xuan_yuxuan_save.asp",
 	},
-	// 退教材 / 选择不需要教材（写）：GET xuankeshow.asp?title_id1=3&id=<教材订购 id>。
-	// 页面每行的 <form name="jcup" id="jcup<id>"> 只有 hidden input[name=id]，
-	// 浏览器里「是/否」没有点击处理（无 onclick/按钮）；按表单默认提交语义（action 缺省=当前页、method 缺省=GET）
-	// 发 GET 即可：实测 user 4 的 id=51269454 行「订购教材」从 是 变空，其余行不变。
-	// 教材邮寄地址表单（form_jcdz）始终未在页面出现，未接入。
-	DataTypeTuiJiaoCai: {
-		parser:   "jiaowu-tuijiaocai-v1",
-		needs:    "id（选课情况页每行隐藏 input[name=id] 的教材订购 id，取自 form[name=jcup] 的 hidden id / schema 字段 textbookOrderId）",
+	// 选择是否订购教材（写）：GET xuankeshow.asp?title_id1=3&id=<教材订购 id>&jiaocai=<是|否>（jiaocai 要 GBK 编码）。
+	// 页面每行 <form name="jcup" id="jcup<id>"> 里是 <select name="jiaocai" onchange="jcup<id>.submit()">（是/否）+ hidden id；
+	// 实测 user 4 2026-2027-2：jiaocai=是 → 该行 select 选中 是；jiaocai=否 → 选中 否（= 退教材 / 不需要教材）。
+	// 只传 id 不传 jiaocai 会把该行教材选择清空，别这么用；选课结束后该列退化成纯文本 是/否（不可选）。
+	DataTypeJiaoCai: {
+		parser:   "jiaowu-jiaocai-v1",
+		needs:    "id（教材订购 id，schema 字段 textbookOrderId）+ jiaocai（字面值 是 或 否，URL 编码用 GBK：%CA%C7 / %B7%F1；否=退教材/不需要教材）",
 		basePath: "/xuesheng/gongxuan/gongxuan/xuankeshow.asp?title_id1=3",
 	},
 }
