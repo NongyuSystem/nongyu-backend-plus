@@ -262,9 +262,12 @@ const (
 	DataTypeXuanKe          DataType = "xuanKe"          // 选课提交（写，只给配方）
 	DataTypeTuiKe           DataType = "tuiKe"           // 退课申请提交（写，只给配方）
 
-	// —— 预选补充（2027-01-02 实测：预选是 2026-2027-2 学期的事，需先用 xueqiSwitch
-	// 把教务会话的「当前学期」从 2026-2027-1 切到 2026-2027-2，否则 kaike_yuxuan.asp
-	// 只会回 alert「…未对你开通预选权限!」；切换成功回 alert「操作提示：你已成功更换到 X 学期！」）——
+	// —— 预选补充（2027-01-02 实测：预选通常挂在「下一学期」，实测时当前 2026-2027-1、
+	// 预选在 2026-2027-2；学期**不要写死**，先取 xueqiList 页面（xqzt.asp 学期列表，
+	// 按学期倒序、当前学期行有「此学期已设置为当前状态」备注）算下一学期 = 当前学期行的上一行，
+	// 再用 xueqiSwitch 把教务会话的「当前学期」切过去（切换成功回 alert「操作提示：你已成功更换到 X 学期！」）。
+	// 否则 kaike_yuxuan.asp 只会回 alert「…未对你开通预选权限!」；用完要切回原当前学期）——
+	DataTypeXueqiList       DataType = "xueqiList"       // 学期列表（读，只给配方；用于推导当前/下一学期）
 	DataTypeXueqiSwitch     DataType = "xueqiSwitch"     // 切换当前学期（GET，写会话状态，只给配方）
 	DataTypeXuanYuxuan      DataType = "xuanYuxuan"      // 预选提交（写，只给配方）
 	DataTypeXuanYuxuanClear DataType = "xuanYuxuanClear" // 清空全部预选（写，只给配方）
@@ -350,6 +353,7 @@ var dataTypeSpecs = map[DataType]dataTypeSpec{
 	DataTypeTuiKe:           {ttl: ttlNone, shape: shapeObject},
 
 	// 预选补充（2027-01-02 实测）
+	DataTypeXueqiList:       {ttl: ttlNone, shape: shapeWrapper},
 	DataTypeXueqiSwitch:     {ttl: ttlNone, shape: shapeObject},
 	DataTypeXuanYuxuan:      {ttl: ttlNone, shape: shapeObject},
 	DataTypeXuanYuxuanClear: {ttl: ttlNone, shape: shapeObject},
@@ -420,7 +424,7 @@ func KnownDataTypes() []DataType {
 		DataTypeKaikeYuxuan, DataTypeKaikeCategories, DataTypeKaikeSelect,
 		DataTypeXuanKeShow, DataTypeShenQingList, DataTypeXuanKe, DataTypeTuiKe,
 
-		DataTypeXueqiSwitch, DataTypeXuanYuxuan, DataTypeXuanYuxuanClear, DataTypeXuanYuxuanSave,
+		DataTypeXueqiList, DataTypeXueqiSwitch, DataTypeXuanYuxuan, DataTypeXuanYuxuanClear, DataTypeXuanYuxuanSave,
 	}
 
 	seen := make(map[DataType]bool, len(dataTypeSpecs))

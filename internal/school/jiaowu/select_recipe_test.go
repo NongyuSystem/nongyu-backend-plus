@@ -14,6 +14,7 @@ func TestSelectRecipes_DirectAndVPN(t *testing.T) {
 		DataTypeXuanKeShow:      "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/xuankeshow.asp?title_id1=3",
 		DataTypeShenQingList:    "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/shenqinglist.asp?title_id1=8",
 		DataTypeXuanYuxuanClear: "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/xuan_yuxuan_d.asp",
+		DataTypeXueqiList:       "https://jiaowu.sicau.edu.cn/jiaoshi/bangong/main/xqzt.asp",
 	}
 	for dt, want := range directCases {
 		if got := recipeOf(dt, AccessDirect); got.Address != want {

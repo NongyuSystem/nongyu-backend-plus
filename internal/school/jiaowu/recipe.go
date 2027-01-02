@@ -167,13 +167,18 @@ var pageRecipes = map[DataType]pageRecipe{
 
 	// —— 预选补充（2027-01-02 实测，见 docs/tech/实测-教务选退课页面契约.md §3）——
 	//
-	// 预选是 2026-2027-2 学期的事：教务会话默认「当前学期」是 2026-2027-1，
-	// 直接用该学期访问 kaike_yuxuan.asp 只会得到 alert「…未对你开通预选权限!」。
-	// 必须先 xueqiSwitch 把会话切到 2026-2027-2，再取 kaike_yuxuan.asp；
-	// 用完可切回 2026-2027-1（否则课表/选课等页也会按 2026-2027-2 显示）。
+	// 预选通常挂在「下一学期」：实测时当前学期是 2026-2027-1，预选在 2026-2027-2。
+	// **不要把学期写死**：先读 xueqiList（xqzt.asp 学期列表，按学期倒序、当前学期行有
+	// 「此学期已设置为当前状态」备注）算下一学期 = 当前学期行的上一行，再用 xueqiSwitch
+	// 把会话切到它，然后取 kaike_yuxuan.asp（不切学期只会 alert「…未对你开通预选权限!」）；
+	// 用完切回原当前学期（否则课表/选课等页也会按切换后的学期显示）。
+	DataTypeXueqiList: {
+		path:   "/jiaoshi/bangong/main/xqzt.asp",
+		parser: "jiaowu-xueqi-list-v1",
+	},
 	DataTypeXueqiSwitch: {
 		parser:   "jiaowu-xueqi-switch-v1",
-		needs:    "xueqi（目标学期，如 2026-2027-2）；拼在 basePath 后即可：&xueqi=<学期>",
+		needs:    "xueqi（目标学期，取 xueqiList 页面算出的下一学期，不要写死）；拼在 basePath 后即可：&xueqi=<学期>",
 		basePath: "/jiaoshi/bangong/main/xqzt.asp?dizhi=&title_id1=0",
 	},
 	// 预选提交（写）：GET xuan_yuxuan.asp?title_id1=1&bianhao=<列表【预选】链接的 token>。
