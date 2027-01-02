@@ -164,6 +164,36 @@ var pageRecipes = map[DataType]pageRecipe{
 		needs:    "id（选课情况(退课)行内退课链接的 id 参数）",
 		basePath: "/xuesheng/gongxuan/gongxuan/ce.asp",
 	},
+
+	// —— 预选补充（2027-01-02 实测，见 docs/tech/实测-教务选退课页面契约.md §3）——
+	//
+	// 预选是 2026-2027-2 学期的事：教务会话默认「当前学期」是 2026-2027-1，
+	// 直接用该学期访问 kaike_yuxuan.asp 只会得到 alert「…未对你开通预选权限!」。
+	// 必须先 xueqiSwitch 把会话切到 2026-2027-2，再取 kaike_yuxuan.asp；
+	// 用完可切回 2026-2027-1（否则课表/选课等页也会按 2026-2027-2 显示）。
+	DataTypeXueqiSwitch: {
+		parser:   "jiaowu-xueqi-switch-v1",
+		needs:    "xueqi（目标学期，如 2026-2027-2）；拼在 basePath 后即可：&xueqi=<学期>",
+		basePath: "/jiaoshi/bangong/main/xqzt.asp?dizhi=&title_id1=0",
+	},
+	// 预选提交（写）：GET xuan_yuxuan.asp?title_id1=1&bianhao=<列表【预选】链接的 token>。
+	// 实测 bianhao 每次请求都变；成功页提示如「你成功预选了课程《…》（1.5学分）,开课课程性质为《…》…」。
+	DataTypeXuanYuxuan: {
+		parser:   "jiaowu-xuanyuxuan-v1",
+		needs:    "bianhao（预选开课目录行内【预选】链接的 bianhao；每次列表请求都变，必须用刚取到的页面里的值）",
+		basePath: "/xuesheng/gongxuan/gongxuan/xuan_yuxuan.asp?title_id1=1",
+	},
+	// 清空全部预选（写）：GET xuan_yuxuan_d.asp（页面 confirm「注意：清除后不可恢复，确定操作嘛？」）。
+	DataTypeXuanYuxuanClear: {
+		path:   "/xuesheng/gongxuan/gongxuan/xuan_yuxuan_d.asp",
+		parser: "jiaowu-xuanyuxuan-clear-v1",
+	},
+	// 预选已选课程「点击确认选课」（写）：GET xuan_yuxuan_save.asp?bianhao=<token>&lb=<课程类别>。
+	DataTypeXuanYuxuanSave: {
+		parser:   "jiaowu-xuanyuxuan-save-v1",
+		needs:    "bianhao 与 lb（页面『已预选如下课程』里「点击确认选课」链接的整段 query，如 bianhao=<token>&lb=通识选修）",
+		basePath: "/xuesheng/gongxuan/gongxuan/xuan_yuxuan_save.asp",
+	},
 }
 
 // recipeResult 是 recipeOf 的输出。

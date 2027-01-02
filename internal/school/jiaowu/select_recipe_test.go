@@ -13,6 +13,7 @@ func TestSelectRecipes_DirectAndVPN(t *testing.T) {
 		DataTypeKaikeCategories: "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/kai.asp?title_id1=2",
 		DataTypeXuanKeShow:      "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/xuankeshow.asp?title_id1=3",
 		DataTypeShenQingList:    "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/shenqinglist.asp?title_id1=8",
+		DataTypeXuanYuxuanClear: "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/xuan_yuxuan_d.asp",
 	}
 	for dt, want := range directCases {
 		if got := recipeOf(dt, AccessDirect); got.Address != want {
@@ -32,9 +33,12 @@ func TestSelectRecipes_DirectAndVPN(t *testing.T) {
 
 	// 需要客户端拼参数的写/列表配方：Address 为空，BasePath + Needs 必须有。
 	baseCases := map[DataType]string{
-		DataTypeKaikeSelect: "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/kaike.asp?title_id1=2",
-		DataTypeXuanKe:      "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/xuan_2018.asp",
-		DataTypeTuiKe:       "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/ce.asp",
+		DataTypeKaikeSelect:    "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/kaike.asp?title_id1=2",
+		DataTypeXuanKe:         "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/xuan_2018.asp",
+		DataTypeTuiKe:          "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/ce.asp",
+		DataTypeXueqiSwitch:    "https://jiaowu.sicau.edu.cn/jiaoshi/bangong/main/xqzt.asp?dizhi=&title_id1=0",
+		DataTypeXuanYuxuan:     "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/xuan_yuxuan.asp?title_id1=1",
+		DataTypeXuanYuxuanSave: "https://jiaowu.sicau.edu.cn/xuesheng/gongxuan/gongxuan/xuan_yuxuan_save.asp",
 	}
 	for dt, want := range baseCases {
 		got := recipeOf(dt, AccessDirect)

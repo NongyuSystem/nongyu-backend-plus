@@ -238,9 +238,9 @@ const (
 	DataTypeScorePersonal     DataType = "scorePersonal"     // 个人成绩单 bchengjike.asp
 	DataTypeRankAll           DataType = "rankAll"           // 全部成绩加权排名 zytongall.asp
 	DataTypeRankFirstRequired DataType = "rankFirstRequired" // 初修必修加权排名 zytong_cx.asp
-	// —— 评教（2026-11-23）——
-	// 与其他 15 类不同，评教**不走缓存**（见 ttlNone 的说明），
-	// 且提交是**写操作**。两者的地址都由后端产出、由客户端自己发请求。
+	// —— 评教 ——
+	// DataTypeEvaluation 为评教待评列表读接口，支持缓存（10 分钟）及 WebVPN / 直连配方下发；
+	// DataTypeEvaluationSubmit 为评教提交地址骨架（写操作，不走缓存）。
 	DataTypeEvaluation       DataType = "evaluation"       // 评教待评列表
 	DataTypeEvaluationSubmit DataType = "evaluationSubmit" // 评教提交地址（只给地址）
 
@@ -261,6 +261,14 @@ const (
 	DataTypeShenQingList    DataType = "shenqinglist"    // 退课申请一览表（回填 + 缓存）
 	DataTypeXuanKe          DataType = "xuanKe"          // 选课提交（写，只给配方）
 	DataTypeTuiKe           DataType = "tuiKe"           // 退课申请提交（写，只给配方）
+
+	// —— 预选补充（2027-01-02 实测：预选是 2026-2027-2 学期的事，需先用 xueqiSwitch
+	// 把教务会话的「当前学期」从 2026-2027-1 切到 2026-2027-2，否则 kaike_yuxuan.asp
+	// 只会回 alert「…未对你开通预选权限!」；切换成功回 alert「操作提示：你已成功更换到 X 学期！」）——
+	DataTypeXueqiSwitch     DataType = "xueqiSwitch"     // 切换当前学期（GET，写会话状态，只给配方）
+	DataTypeXuanYuxuan      DataType = "xuanYuxuan"      // 预选提交（写，只给配方）
+	DataTypeXuanYuxuanClear DataType = "xuanYuxuanClear" // 清空全部预选（写，只给配方）
+	DataTypeXuanYuxuanSave  DataType = "xuanYuxuanSave"  // 预选已选课程的「点击确认选课」（写，只给配方）
 )
 
 // TTL 分组。取值依据 #32 决议：
@@ -329,7 +337,7 @@ var dataTypeSpecs = map[DataType]dataTypeSpec{
 	DataTypeRankAll:           {ttl: ttlStable, shape: shapeObject},
 	DataTypeRankFirstRequired: {ttl: ttlStable, shape: shapeObject},
 
-	DataTypeEvaluation:       {ttl: ttlNone, shape: shapeObject},
+	DataTypeEvaluation:       {ttl: ttlHighFrequency, shape: shapeArray},
 	DataTypeEvaluationSubmit: {ttl: ttlNone, shape: shapeObject},
 
 	// 选课 / 退课（2027-01-01 实测）
@@ -340,6 +348,12 @@ var dataTypeSpecs = map[DataType]dataTypeSpec{
 	DataTypeShenQingList:    {ttl: ttlHighFrequency, shape: shapeArray},
 	DataTypeXuanKe:          {ttl: ttlNone, shape: shapeObject},
 	DataTypeTuiKe:           {ttl: ttlNone, shape: shapeObject},
+
+	// 预选补充（2027-01-02 实测）
+	DataTypeXueqiSwitch:     {ttl: ttlNone, shape: shapeObject},
+	DataTypeXuanYuxuan:      {ttl: ttlNone, shape: shapeObject},
+	DataTypeXuanYuxuanClear: {ttl: ttlNone, shape: shapeObject},
+	DataTypeXuanYuxuanSave:  {ttl: ttlNone, shape: shapeObject},
 }
 
 // ParseDataType 把外部字符串解析成受控的 DataType。
@@ -373,8 +387,8 @@ func (d DataType) Shape() dataShape {
 
 // IsCachedDataType 判断某类型是否走缓存（因而需要回传 schema）。
 //
-// 判据是 TTL：ttlNone 即「不缓存」。目前只有评教两个类型属于此类——
-// 它们只下发地址、由客户端自己发请求，从不经回传通道。
+// 判据是 TTL：ttlNone 即「不缓存」。目前只有评教提交地址骨架（evaluationSubmit）属于此类——
+// 它只下发地址、由客户端自己发请求，从不经回传通道。
 //
 // 为什么不手写例外表：例外表会随类型增加而漏，而 TTL 是本来就有的单一事实源。
 func IsCachedDataType(d DataType) bool {
@@ -405,6 +419,8 @@ func KnownDataTypes() []DataType {
 
 		DataTypeKaikeYuxuan, DataTypeKaikeCategories, DataTypeKaikeSelect,
 		DataTypeXuanKeShow, DataTypeShenQingList, DataTypeXuanKe, DataTypeTuiKe,
+
+		DataTypeXueqiSwitch, DataTypeXuanYuxuan, DataTypeXuanYuxuanClear, DataTypeXuanYuxuanSave,
 	}
 
 	seen := make(map[DataType]bool, len(dataTypeSpecs))
