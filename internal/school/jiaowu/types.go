@@ -272,6 +272,13 @@ const (
 	DataTypeXuanYuxuan      DataType = "xuanYuxuan"      // 预选提交（写，只给配方）
 	DataTypeXuanYuxuanClear DataType = "xuanYuxuanClear" // 清空全部预选（写，只给配方）
 	DataTypeXuanYuxuanSave  DataType = "xuanYuxuanSave"  // 预选已选课程的「点击确认选课」（写，只给配方）
+
+	// —— 退教材 / 选择不需要教材（2027-01-02 实测：选课情况(退课) 页每行有
+	// <form name="jcup" id="jcup<id>"> + hidden input[name=id]（教材订购 id）。
+	// 浏览器里该列「是/否」没有点击处理（无 onclick、无按钮），但按 jcup 表单的默认提交
+	// 语义发 GET xuankeshow.asp?title_id1=3&id=<教材订购 id>，实测该行「订购教材」从 是 变空（其余行不变）——
+	// 就是「退教材 / 选择不需要教材」。教材邮寄地址表单（form_jcdz）始终未在页面出现）——
+	DataTypeTuiJiaoCai DataType = "tuiJiaoCai" // 退教材 / 选择不需要教材（写，只给配方）
 )
 
 // TTL 分组。取值依据 #32 决议：
@@ -358,6 +365,9 @@ var dataTypeSpecs = map[DataType]dataTypeSpec{
 	DataTypeXuanYuxuan:      {ttl: ttlNone, shape: shapeObject},
 	DataTypeXuanYuxuanClear: {ttl: ttlNone, shape: shapeObject},
 	DataTypeXuanYuxuanSave:  {ttl: ttlNone, shape: shapeObject},
+
+	// 退教材（2027-01-02 实测）
+	DataTypeTuiJiaoCai: {ttl: ttlNone, shape: shapeObject},
 }
 
 // ParseDataType 把外部字符串解析成受控的 DataType。
@@ -425,6 +435,8 @@ func KnownDataTypes() []DataType {
 		DataTypeXuanKeShow, DataTypeShenQingList, DataTypeXuanKe, DataTypeTuiKe,
 
 		DataTypeXueqiList, DataTypeXueqiSwitch, DataTypeXuanYuxuan, DataTypeXuanYuxuanClear, DataTypeXuanYuxuanSave,
+
+		DataTypeTuiJiaoCai,
 	}
 
 	seen := make(map[DataType]bool, len(dataTypeSpecs))
