@@ -53,3 +53,23 @@ func TestSelectRecipes_DirectAndVPN(t *testing.T) {
 		}
 	}
 }
+
+// TestValidate_XuanKeShow_TextbookOrderId 锁定 xuankeshow 的教材订购 id 字段：
+// 取自每行 <form name="jcup"> 里的 hidden input[name=id]（两次抓取实测稳定，可缓存），
+// 数字串才合法，非数字应被 schema 拒。
+func TestValidate_XuanKeShow_TextbookOrderId(t *testing.T) {
+	v, err := NewSchemaValidator()
+	if err != nil {
+		t.Fatalf("NewSchemaValidator 失败: %v", err)
+	}
+	good := []byte(`{"schemaVersion":1,"payload":[
+		{"index":"1","courseName":"MATLAB程序设计","buyTextbook":"否","textbookOrderId":"50889166"}]}`)
+	if err := v.Validate(DataTypeXuanKeShow, good); err != nil {
+		t.Errorf("带数字教材订购 id 的 xuankeshow 载荷被拒: %v", err)
+	}
+	bad := []byte(`{"schemaVersion":1,"payload":[
+		{"index":"1","courseName":"MATLAB程序设计","textbookOrderId":"abc"}]}`)
+	if err := v.Validate(DataTypeXuanKeShow, bad); err == nil {
+		t.Error("非数字 textbookOrderId 应被拒")
+	}
+}

@@ -30,6 +30,7 @@
           "teacher": { "type": "string" },
           "teacherUrl": { "type": "string" },
           "buyTextbook": { "type": "string" },
+          "textbookOrderId": { "type": "string", "pattern": "^[0-9]*$" },
           "plannedCount": { "type": "string" },
           "selectedCount": { "type": "string" },
           "locked": { "type": "string" },
